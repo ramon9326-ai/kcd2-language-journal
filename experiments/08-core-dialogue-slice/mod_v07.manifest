@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<kcd_mod>
+  <info>
+    <name>Language Journal Core Slice</name>
+    <modid>lj_uiprobe</modid>
+    <description>Experimental dialogue view with persistent Russian and separate Czech/English text and original voice actions.</description>
+    <author>Language Journal</author>
+    <version>0.7.0</version>
+    <created_on>22.11.2026</created_on>
+  </info>
+</kcd_mod>

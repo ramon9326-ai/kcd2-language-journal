@@ -1,0 +1,14 @@
+{
+  "soundframework": "SoundFramework-v1.4.0",
+  "asi_loader": "v10.0.4",
+  "settings": {
+    "SpeakLog": "*",
+    "LipSync.Enabled": false
+  },
+  "sha256": {
+    "KCD2_SoundFramework.asi": "f7ba7f2533165e556f6d03d2ff496cf041b4214c56ec41dc7595d41737aeff54",
+    "KCD2_SoundFramework.ini": "837bb9a2987731662f54e5229e0d601752025a19ae823113794c4a7591da66a6",
+    "KCD2_SoundFramework_moods.ini": "2721f25807908923c1a63f798808a760e423acaaa98c51e7548c8ada2542f5a3",
+    "dinput8.dll": "aefcb1f8f74bf998c3f0ccf1576174da31bdb07ee37fb332aca184842bb97ffb"
+  }
+}

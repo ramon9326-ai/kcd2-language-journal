@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<kcd_mod>
+  <info>
+    <name>KCD2 Language Journal UI Probe</name>
+    <modid>lj_uiprobe</modid>
+    <description>Phase P1 native Scaleform Language Journal screen with 3 independent language lanes and original voice hooks.</description>
+    <author>KCD2 Language Journal</author>
+    <version>1.0</version>
+  </info>
+</kcd_mod>

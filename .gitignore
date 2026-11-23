@@ -1,0 +1,14 @@
+/local_voice_cache/
+/logs/
+/analysis/
+/storage/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/tmp*/
+/desktop/dist/
+/desktop/build/
+/native_launcher/target/
+/native_sfw_flush/target/
+*.tmp
+*.log

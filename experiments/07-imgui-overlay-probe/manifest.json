@@ -1,0 +1,7 @@
+{
+  "name": "LanguageJournalOverlayProbe",
+  "version_number": "0.1.0",
+  "website_url": "",
+  "description": "Isolated ImGui overlay feasibility probe for KCD2 Language Journal",
+  "dependencies": []
+}

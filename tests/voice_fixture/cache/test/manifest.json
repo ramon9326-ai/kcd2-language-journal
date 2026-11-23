@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "language": "test",
+  "source": "D:\\Проект\\NewProject\\LocalProject\\other_projects\\games\\KCD2 mod\\tests\\voice_fixture\\source",
+  "created_utc": "2026-11-20T22:27:47Z",
+  "files": [
+    {
+      "name": "first.pak",
+      "bytes": 123,
+      "sha256": "3d3279fd72b4de3d8d5e2860dde2f8e604e57fd299d5b43f8fc4548e6fc45c5c"
+    },
+    {
+      "name": "second.pak",
+      "bytes": 124,
+      "sha256": "1a4bbd0568faf9b1b5b5d987e2e4ddada9a11a36efffc72c1cef63c9ea6b567d"
+    }
+  ],
+  "note": "Copy hashes do not authenticate origin or game build; never distribute game assets."
+}

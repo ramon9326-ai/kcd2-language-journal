@@ -1,0 +1,102 @@
+<UIElements name="Menus">
+
+  <UIElement name="LanguageJournal" mouseevents="1" keyevents="1" cursor="1" controller_input="1" events_exclusive="1">
+
+    <GFx file="LanguageJournal.gfx" layer="46">
+      <Constraints>
+        <Align mode="fullscreen" scale="1" />
+      </Constraints>
+    </GFx>
+
+    <functions>
+      <function name="OpenJournal" funcname="fc_openJournal" />
+      <function name="SetPrimaryLang" funcname="fc_setPrimaryLang">
+        <param name="Lang" desc="Primary text language code" type="string" />
+      </function>
+      <function name="SetLane1Lang" funcname="fc_setLane1Lang">
+        <param name="Lang" desc="Study lane 1 language code" type="string" />
+      </function>
+      <function name="SetLane2Lang" funcname="fc_setLane2Lang">
+        <param name="Lang" desc="Study lane 2 language code" type="string" />
+      </function>
+      <function name="SetUiLang" funcname="fc_setUiLang">
+        <param name="Lang" desc="UI language code" type="string" />
+      </function>
+      <function name="SelectEvent" funcname="fc_selectEvent">
+        <param name="Index" desc="Event index" type="int" />
+      </function>
+      <function name="GetSelectedSeq" funcname="fc_getSelectedSeq" />
+      <function name="TogglePause" funcname="fc_togglePause" />
+      <function name="SetVoiceInstalled" funcname="fc_setVoiceInstalled">
+        <param name="Lang" desc="Language code" type="string" />
+        <param name="Flag" desc="Installed flag" type="bool" />
+      </function>
+      <function name="SetDownloadProgress" funcname="fc_setDownloadProgress">
+        <param name="Lang" desc="Downloading language code or none" type="string" />
+        <param name="Pct" desc="Download percent 0..100" type="float" />
+        <param name="Gib" desc="Downloaded size text" type="string" />
+        <param name="InstalledList" desc="Comma-separated installed voice codes" type="string" />
+        <param name="ActiveVoice" desc="Active in-game voice language code" type="string" />
+      </function>
+      <function name="AppendLiveEvent" funcname="fc_appendLiveEvent">
+        <param name="Seq" desc="Event sequence" type="int" />
+        <param name="TimeStr" desc="World datetime" type="string" />
+        <param name="GameTime" desc="Game time label" type="string" />
+        <param name="SpkRu" desc="Speaker RU" type="string" />
+        <param name="SpkEn" desc="Speaker EN" type="string" />
+        <param name="SpkCs" desc="Speaker CS" type="string" />
+        <param name="SpkPl" desc="Speaker PL" type="string" />
+        <param name="Role" desc="Role" type="string" />
+        <param name="SrcKind" desc="Source kind" type="string" />
+        <param name="Conf" desc="Grouping confidence" type="string" />
+        <param name="KeyStr" desc="Localization key" type="string" />
+        <param name="TRu" desc="Text RU" type="string" />
+        <param name="TCs" desc="Text CS" type="string" />
+        <param name="TEn" desc="Text EN" type="string" />
+        <param name="TPl" desc="Text PL" type="string" />
+        <param name="TFr" desc="Text FR" type="string" />
+        <param name="TDe" desc="Text DE" type="string" />
+        <param name="TJa" desc="Text JA" type="string" />
+        <param name="TEs" desc="Text ES" type="string" />
+      </function>
+      <function name="SetProfileState" funcname="fc_setProfileState">
+        <param name="ProfileId" desc="Active profile ID" type="string" />
+        <param name="ProfileName" desc="Active profile name" type="string" />
+        <param name="ProfileCount" desc="Events count" type="int" />
+      </function>
+      <function name="AppendLiveEventPack" funcname="fc_appendLiveEventPack">
+        <param name="Seq" desc="Event sequence" type="int" />
+        <param name="MetaTab" desc="Packed metadata" type="string" />
+        <param name="SpkTab" desc="Packed speakers" type="string" />
+        <param name="TxTab" desc="Packed translations" type="string" />
+      </function>
+      <function name="ResetLiveEvents" funcname="fc_resetLiveEvents" />
+      <function name="PollDiskStatus" funcname="fc_pollDiskStatus" />
+      <function name="SetProfilesPack" funcname="fc_setProfilesPack">
+        <param name="Packed" desc="Packed profiles list" type="string" />
+      </function>
+    </functions>
+
+    <events>
+      <event name="OnPlayCzech" fscommand="onPlayCzech" desc="Play Czech original audio">
+        <param name="Seq" desc="Event sequence" type="int" />
+      </event>
+      <event name="OnPlayEnglish" fscommand="onPlayEnglish" desc="Play English original audio">
+        <param name="Seq" desc="Event sequence" type="int" />
+      </event>
+      <event name="OnCloseJournal" fscommand="onCloseJournal" desc="Close Language Journal" />
+      <event name="OnJournalAction" fscommand="onJournalAction" desc="General UI action telemetry">
+        <param name="Action" desc="Action type" type="string" />
+        <param name="Value" desc="Action value" type="string" />
+      </event>
+    </events>
+
+    <arrays>
+    </arrays>
+
+    <MovieClips>
+    </MovieClips>
+
+  </UIElement>
+
+</UIElements>
