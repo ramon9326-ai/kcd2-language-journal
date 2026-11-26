@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$PythonExe = 'python',
-    [string]$BundleName = 'KCD2_Language_Journal_0.9.2-beta',
+    [string]$BundleName = 'KCD2_Language_Journal_0.9.3',
     [string]$RealGameDir = '',
     [switch]$SkipPytest,
     [switch]$SkipVerify

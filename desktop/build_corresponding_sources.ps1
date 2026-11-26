@@ -12,10 +12,10 @@ $shibokenDir = Join-Path $projectRoot 'third_party\shiboken'
 $releaseRoot = Join-Path $desktopDir 'release'
 
 if (-not $OutputZip) {
-    $OutputZip = Join-Path $releaseRoot 'KCD2_Language_Journal_0.9.2-beta-sources.zip'
+    $OutputZip = Join-Path $releaseRoot 'KCD2_Language_Journal_0.9.3-sources.zip'
 }
 
-$stageDir = Join-Path $releaseRoot 'KCD2_Language_Journal_0.9.2-beta-sources'
+$stageDir = Join-Path $releaseRoot 'KCD2_Language_Journal_0.9.3-sources'
 if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
 if (Test-Path -LiteralPath $OutputZip) { Remove-Item -LiteralPath $OutputZip -Force }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null

@@ -1,3 +1,44 @@
+function Invoke-KcdHelper {
+    param(
+        [Alias('Exe')]
+        [string]$ExePath,
+        [string[]]$Arguments,
+        [string]$InputText = ''
+    )
+    $quoted = foreach ($a in $Arguments) {
+        if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
+    }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ExePath
+    $psi.Arguments = ($quoted -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($InputText) {
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($InputText)
+        $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $proc.StandardInput.BaseStream.Flush()
+        $proc.StandardInput.BaseStream.Close()
+    } else {
+        $proc.StandardInput.Close()
+    }
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit(120000)) {
+        $proc.Kill()
+        $proc.WaitForExit()
+        throw "Installation helper timed out: $ExePath"
+    }
+    $stdOut = $stdoutTask.GetAwaiter().GetResult()
+    $stdErr = $stderrTask.GetAwaiter().GetResult()
+    return @{ ExitCode = $proc.ExitCode; StdOut = $stdOut; StdErr = $stdErr }
+}
+
 function Stop-KcdJournalForMaintenance {
     param([string]$ExePath, [string]$DataDir, [string]$Version)
 

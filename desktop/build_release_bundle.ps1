@@ -2,7 +2,7 @@
 param(
     [string]$PythonExe = 'python',
     [switch]$SkipBuild,
-    [string]$BundleName = 'KCD2_Language_Journal_0.9.2-beta-candidate',
+    [string]$BundleName = 'KCD2_Language_Journal_0.9.3-candidate',
     [string]$OutputDir = ''
 )
 $ErrorActionPreference = 'Stop'

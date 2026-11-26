@@ -63,30 +63,6 @@ if (Test-Path -LiteralPath $exePath) {
     Stop-KcdJournalForMaintenance $exePath $resolvedDataDir $manifestObj.version
 }
 
-function Invoke-KcdHelper {
-    param(
-        [string]$Exe,
-        [string[]]$Arguments
-    )
-    $quoted = foreach ($a in $Arguments) {
-        if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
-    }
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Exe
-    $psi.Arguments = ($quoted -join ' ')
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
-    $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    $stdOut = $proc.StandardOutput.ReadToEnd()
-    $stdErr = $proc.StandardError.ReadToEnd()
-    $proc.WaitForExit()
-    return @{ ExitCode = $proc.ExitCode; StdOut = $stdOut; StdErr = $stdErr }
-}
-
 $prevDataEnv = $env:KCDLJ_DATA_DIR
 $env:KCDLJ_DATA_DIR = $resolvedDataDir
 try {
