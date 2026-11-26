@@ -380,11 +380,17 @@ else {
 
     $deskDst = Join-Path $InstallDir 'desktop'
     New-Item -ItemType Directory -Path $deskDst -Force | Out-Null
-    foreach ($f in @('app.py', 'overlay_controller.py', 'i18n.py', 'requirements.txt')) {
+    foreach ($f in @('app.py', 'overlay_controller.py', 'i18n.py', 'widgets.py', 'audio_controller.py', 'process_ipc.py', 'requirements.txt')) {
         $fp = Join-Path $bundleRoot "desktop\$f"
         if (Test-Path -LiteralPath $fp) {
             Copy-Item -LiteralPath $fp -Destination (Join-Path $deskDst $f) -Force
         }
+    }
+    $mixinsSrc = Join-Path $bundleRoot 'desktop\mixins'
+    if (Test-Path -LiteralPath $mixinsSrc) {
+        $mixinsDst = Join-Path $deskDst 'mixins'
+        if (Test-Path -LiteralPath $mixinsDst) { Remove-Item -LiteralPath $mixinsDst -Recurse -Force }
+        Copy-Item -LiteralPath $mixinsSrc -Destination $mixinsDst -Recurse -Force
     }
     $assetsSrc = Join-Path $bundleRoot 'desktop\assets'
     if (Test-Path -LiteralPath $assetsSrc) {

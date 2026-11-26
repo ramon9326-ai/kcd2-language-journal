@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import journal_store  # noqa: E402
+import steam_voice_packs  # noqa: E402
 
 
 class P0CVoicePackSafetyTest(unittest.TestCase):
@@ -32,14 +33,14 @@ class P0CVoicePackSafetyTest(unittest.TestCase):
     def test_blocks_removal_on_custom_game_dir_when_game_running_or_uncertain(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             game_dir = self._setup_fake_game(Path(td))
-            with patch.object(journal_store, "_is_game_process_running", return_value=True):
+            with patch.object(steam_voice_packs, "_is_game_process_running", return_value=True):
                 res = journal_store.remove_voice_pack("fr", game_dir=game_dir, confirm=True, check_game_running=True)
                 self.assertFalse(res["ok"])
                 self.assertEqual(res["reason"], "game_running_locked")
                 self.assertTrue((game_dir / "Localization" / "french-part0.pak").is_file())
 
             # Fail-closed when tasklist / process check is uncertain (None)
-            with patch.object(journal_store, "_is_game_process_running", return_value=None):
+            with patch.object(steam_voice_packs, "_is_game_process_running", return_value=None):
                 res2 = journal_store.remove_voice_pack("fr", game_dir=game_dir, confirm=True, check_game_running=True)
                 self.assertFalse(res2["ok"])
                 self.assertEqual(res2["reason"], "game_process_check_uncertain")
@@ -53,7 +54,7 @@ class P0CVoicePackSafetyTest(unittest.TestCase):
             dl_dir.mkdir(parents=True)
             (dl_dir / "chunk.tmp").write_bytes(b"downloading")
 
-            with patch.object(journal_store, "_is_game_process_running", return_value=False):
+            with patch.object(steam_voice_packs, "_is_game_process_running", return_value=False):
                 res = journal_store.remove_voice_pack("fr", game_dir=game_dir, confirm=True, check_game_running=True)
                 self.assertFalse(res["ok"])
                 self.assertEqual(res["reason"], "steam_download_active")

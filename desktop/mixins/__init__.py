@@ -1,0 +1,26 @@
+"""MainWindow mixins package."""
+from __future__ import annotations
+
+try:
+    from mixins.audio_actions import AudioActionsMixin
+    from mixins.choices_tab import ChoicesTabMixin
+    from mixins.conversations_tab import ConversationsTabMixin
+    from mixins.search_and_feed import SearchAndFeedMixin
+    from mixins.settings_and_steam import SettingsAndSteamMixin
+    from mixins.vocab_tab import VocabTabMixin
+except ImportError:
+    from desktop.mixins.audio_actions import AudioActionsMixin
+    from desktop.mixins.choices_tab import ChoicesTabMixin
+    from desktop.mixins.conversations_tab import ConversationsTabMixin
+    from desktop.mixins.search_and_feed import SearchAndFeedMixin
+    from desktop.mixins.settings_and_steam import SettingsAndSteamMixin
+    from desktop.mixins.vocab_tab import VocabTabMixin
+
+__all__ = [
+    "AudioActionsMixin",
+    "ChoicesTabMixin",
+    "ConversationsTabMixin",
+    "SearchAndFeedMixin",
+    "SettingsAndSteamMixin",
+    "VocabTabMixin",
+]
