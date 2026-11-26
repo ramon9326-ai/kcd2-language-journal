@@ -3750,7 +3750,25 @@ local function emitPlaybackMarker(language, seq)
   System.LogAlways("[LJBRIDGE_TEST] FLUSH")
 end
 
+local function isDesktopOverlayMode()
+  LJ_UI_MODE = nil
+  loadLuaFromDisk("Scripts/lj_ui_mode.lua")
+  if type(LJ_UI_MODE) ~= "string" and Script.LoadScript then
+    pcall(function()
+      Script.LoadScript("Scripts/lj_ui_mode.lua", true)
+    end)
+  end
+  return tostring(LJ_UI_MODE or "") == "desktop_overlay"
+end
+
 function LJUIProbe.ShowDialog()
+  if isDesktopOverlayMode() then
+    log("SHOW_SKIPPED_DESKTOP_OVERLAY")
+    if LJUIProbe.journalVisible then
+      LJUIProbe.CloseDialog()
+    end
+    return
+  end
   log("JOURNAL_OPEN_REQUEST")
   -- Ensure legacy ApseModalDialog is hidden so it never overlaps
   pcall(function()
@@ -3904,6 +3922,13 @@ function LJUIProbe.CloseDialog()
 end
 
 function LJUIProbe.ToggleDialog()
+  if isDesktopOverlayMode() then
+    log("TOGGLE_SKIPPED_DESKTOP_OVERLAY")
+    if LJUIProbe.journalVisible then
+      LJUIProbe.CloseDialog()
+    end
+    return
+  end
   if LJUIProbe.journalVisible then
     LJUIProbe.CloseDialog()
   else
@@ -4159,34 +4184,37 @@ def main() -> None:
             if archive.read(arcname) != payload or archive.getinfo(arcname).extra:
                 raise RuntimeError(f"PAK verification failed for {arcname}")
 
-    # Install into game Mods/lj_uiprobe after backing up pre_v10_p1
-    game_mod_dir = GAME_DEFAULT / "Mods" / "lj_uiprobe"
-    game_pak = game_mod_dir / "Data" / "lj_uiprobe.pak"
-    game_manifest = game_mod_dir / "mod.manifest"
-    backup_dir = ROOT / "backups" / "pre_v10_p1"
-    backup_dir.mkdir(parents=True, exist_ok=True)
+    # Install into game Mods/lj_uiprobe after backing up pre_v10_p1 (unless --no-install)
+    pak_hash = sha256_file(OUT_PAK)
+    manifest_hash = sha256_file(OUT_MANIFEST)
+    import sys
+    if "--no-install" in sys.argv[1:]:
+        install_status = "skipped_no_install"
+        installed_pak_hash = ""
+    else:
+        game_mod_dir = GAME_DEFAULT / "Mods" / "lj_uiprobe"
+        game_pak = game_mod_dir / "Data" / "lj_uiprobe.pak"
+        game_manifest = game_mod_dir / "mod.manifest"
+        backup_dir = ROOT / "backups" / "pre_v10_p1"
+        backup_dir.mkdir(parents=True, exist_ok=True)
 
-    if game_pak.is_file() and not (backup_dir / "lj_uiprobe.pak").exists():
-        shutil.copy2(game_pak, backup_dir / "lj_uiprobe.pak")
-    if game_manifest.is_file() and not (backup_dir / "mod.manifest").exists():
-        shutil.copy2(game_manifest, backup_dir / "mod.manifest")
+        if game_pak.is_file() and not (backup_dir / "lj_uiprobe.pak").exists():
+            shutil.copy2(game_pak, backup_dir / "lj_uiprobe.pak")
+        if game_manifest.is_file() and not (backup_dir / "mod.manifest").exists():
+            shutil.copy2(game_manifest, backup_dir / "mod.manifest")
 
-    game_pak.parent.mkdir(parents=True, exist_ok=True)
-    install_status = "installed"
-    try:
-        shutil.copy2(OUT_PAK, game_pak)
-        shutil.copy2(OUT_MANIFEST, game_manifest)
-        pak_hash = sha256_file(OUT_PAK)
-        installed_pak_hash = sha256_file(game_pak)
-        manifest_hash = sha256_file(OUT_MANIFEST)
-        installed_manifest_hash = sha256_file(game_manifest)
-        if pak_hash != installed_pak_hash or manifest_hash != installed_manifest_hash:
-            raise RuntimeError("Installed mod hash mismatch")
-    except PermissionError:
-        install_status = "skipped_game_running_locked"
-        pak_hash = sha256_file(OUT_PAK)
-        installed_pak_hash = sha256_file(game_pak) if game_pak.is_file() else ""
-        manifest_hash = sha256_file(OUT_MANIFEST)
+        game_pak.parent.mkdir(parents=True, exist_ok=True)
+        install_status = "installed"
+        try:
+            shutil.copy2(OUT_PAK, game_pak)
+            shutil.copy2(OUT_MANIFEST, game_manifest)
+            installed_pak_hash = sha256_file(game_pak)
+            installed_manifest_hash = sha256_file(game_manifest)
+            if pak_hash != installed_pak_hash or manifest_hash != installed_manifest_hash:
+                raise RuntimeError("Installed mod hash mismatch")
+        except PermissionError:
+            install_status = "skipped_game_running_locked"
+            installed_pak_hash = sha256_file(game_pak) if game_pak.is_file() else ""
 
     print(
         json.dumps(

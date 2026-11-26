@@ -13,8 +13,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "desktop"))
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+import pytest  # noqa: E402
 from app import MainWindow  # noqa: E402
 from profile_db import JournalDatabase  # noqa: E402
+
+pytestmark = pytest.mark.real_game_pak_ro
 
 
 class PhaseP4DesktopTest(unittest.TestCase):
@@ -110,6 +113,8 @@ class PhaseP4DesktopTest(unittest.TestCase):
                     "-InstallDir", str(inst_dir),
                     "-DesktopDir", str(desk_dir),
                     "-StartMenuDir", str(sm_dir),
+                    "-DataDir", str(troot / "UserData"),
+                    "-SkipGameComponents",
                     "-NoPrompt",
                 ],
                 capture_output=True,
@@ -136,6 +141,8 @@ class PhaseP4DesktopTest(unittest.TestCase):
                     "-InstallDir", str(inst_dir),
                     "-DesktopDir", str(desk_dir),
                     "-StartMenuDir", str(sm_dir),
+                    "-DataDir", str(troot / "UserData"),
+                    "-KeepSteamIntegration",
                 ],
                 capture_output=True,
                 text=True,

@@ -1,11 +1,20 @@
 # Передача проекта KCD2 Language Journal
 
+> [!NOTE]
+> **Актуальный статус на 26.11.2026 (релизный кандидат 0.9.2-beta, `VERIFIED`)**: основной интерфейс — единый PySide6 Desktop / Game Overlay (`desktop/app.py`, `desktop/overlay_controller.py`). Собран и проверен финальный кандидат `desktop/release/KCD2_Language_Journal_0.9.2-beta.zip` (`a92a9573df35c0534a0af027eeb337d178f5624c2989666a79ed2033545c9551`, 275 записей) и полный комплект исходников `desktop/release/KCD2_Language_Journal_0.9.2-beta-sources.zip` (`bc51fcaddd58a3e7b780c84a4753ffa6726e1c4dbc978f40d73c58e832e080e4`, 76 829 712 байт). Релизный конвейер `scripts/prepare_release.ps1` завершился с кодом `0` (`163 passed` изолированных + `5 passed` read-only PAK, `PUBLIC_BETA_VERIFICATION_OK` A–E); пройдены этапы доводки 1–7 (профилирование поиска, фон, отказоустойчивость на повреждённых `.pak`, 16 локалей, DPI, SBOM). Чек-лист ручной игровой приёмки — в [PROJECT_STATUS.md](PROJECT_STATUS.md) и [docs/reports/RELEASE_READINESS.md](docs/reports/RELEASE_READINESS.md). Исторические заметки ниже сохранены для контекста.
+
 Ты — технический руководитель и исполнитель проекта. Общайся с владельцем по-русски. Самостоятельно исследуй существующий код и файлы, проверяй гипотезы, реализуй решения и доводи согласованные задачи до работающего результата. Эта записка дополняет исходный мастер-промпт; прочитай его целиком перед началом работ:
 
 - Начало мастер-промпта — в переписке владельца проекта, разделы 0–3.
 - Продолжение — `C:\Users\SaNSeY\.codex\attachments\9f35bab3-0ed8-49ff-a01c-e5d0a8339005\Вставленный текст.txt`. Если у тебя нет доступа к этому файлу, попроси владельца приложить его. До получения продолжай работу по доступным материалам, не выдумывая отсутствующие требования.
 - Рабочая директория: `D:\Проект\NewProject\LocalProject\other_projects\games\KCD2 mod`.
 - Сначала изучи `README.md`, `PROJECT_STATUS.md`, `ROADMAP.md`, отчёты `docs/reports/00_environment_audit.md`–`10_game_audio_bridge.md`, `docs/research/ui_extension_2026-11-21.md`, `experiments/08-core-dialogue-slice/README.md`, код `experiments/04-player-controls`, `05-game-bridge`, `06-ui-probe`, `07-imgui-overlay-probe`, `08-core-dialogue-slice`. Эти документы содержат исторические записи и могут отставать от реальности: проверь файлы и процессы.
+
+## Приёмка 0.9.1-beta
+
+Актуальный локальный кандидат — `desktop/release/KCD2_Language_Journal_0.9.1-beta.zip`. Начни с [RELEASE_READINESS.md](docs/reports/RELEASE_READINESS.md) и двуязычного `README_BETA.md` в ZIP. Скрипт `scripts/verify_public_beta.ps1` распаковывает этот архив, проверяет хеши и тестирует установленный EXE с отдельными папками Steam, игры и данных.
+
+Перед распространением нужны проверка на чистом Windows, игровая приёмка владельцем и решение по LGPL для onefile. Резервную копию работающей SQLite делай через SQLite Backup API. Исходники Scaleform остаются в проекте как резервный режим.
 
 ## Задача
 

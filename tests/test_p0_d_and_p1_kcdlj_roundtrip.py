@@ -122,6 +122,150 @@ class P0DAndP1KcdljTest(unittest.TestCase):
             self.assertEqual(len(db.get_events("default")), 1)
             self.assertEqual(len(db.get_vocabulary("default")), 1)
 
+    def test_vocab_voice_path_survives_deleted_events_and_strict_import(self) -> None:
+        import os
+        with tempfile.TemporaryDirectory() as td:
+            troot = Path(td)
+            src_db = JournalDatabase(troot / "src.db")
+            src_db.append_event({
+                "event_uid": "ev_voice_1",
+                "text_key": "k_voice",
+                "voice_path": "Localization/dialog/kutnohorsko/k_voice",
+                "translations": {"Czech": ["Ahoj!"], "Russian": ["Привет!"]},
+            })
+            ev = src_db.get_events("default")[0]
+            src_db.save_vocabulary_card(
+                event_uid=ev["event_uid"],
+                sequence_in_profile=ev["sequence_in_profile"],
+                text_key=ev["text_key"],
+                voice_path=ev["voice_path"],
+                selected_text="Ahoj!",
+                source_lang="cs",
+                translations=ev["translations"],
+            )
+            src_db.clear_profile_dialogs("default", confirm=True)
+            self.assertEqual(src_db.get_events("default"), [])
+            pkg = troot / "vocab_only.kcdlj"
+            src_db.export_profile_kcdlj("default", pkg)
+
+            dst_db = JournalDatabase(troot / "dst.db")
+            old_strict = os.environ.get("KCDLJ_STRICT_TEST_ISOLATION")
+            old_gdir = os.environ.get("KCD2_GAME_DIR")
+            os.environ["KCDLJ_STRICT_TEST_ISOLATION"] = "1"
+            os.environ.pop("KCD2_GAME_DIR", None)
+            try:
+                res = dst_db.import_profile_kcdlj(pkg, mode="new", game_dir=None)
+            finally:
+                if old_strict is None:
+                    os.environ.pop("KCDLJ_STRICT_TEST_ISOLATION", None)
+                else:
+                    os.environ["KCDLJ_STRICT_TEST_ISOLATION"] = old_strict
+                if old_gdir is not None:
+                    os.environ["KCD2_GAME_DIR"] = old_gdir
+
+            self.assertTrue(res["ok"], res)
+            imported_vocab = dst_db.get_vocabulary(res["profile_id"])
+            self.assertEqual(len(imported_vocab), 1)
+            self.assertEqual(imported_vocab[0]["voice_path"], "Localization/dialog/kutnohorsko/k_voice")
+
+    def test_kcdlj_rejects_malformed_manifest_duplicates_unexpected_and_bad_numbers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            troot = Path(td)
+            db = JournalDatabase(troot / "db.db")
+            db.append_event({"text_key": "keep_me"})
+            db.save_vocabulary_card(selected_text="uchovat")
+
+            def _make_pkg(name: str, man_raw: bytes, ev_raw: bytes = b"[]", voc_raw: bytes = b"[]", extra: list[tuple[str, bytes]] | None = None) -> Path:
+                p = troot / name
+                with zipfile.ZipFile(p, "w") as zf:
+                    zf.writestr("manifest.json", man_raw)
+                    zf.writestr("events.json", ev_raw)
+                    zf.writestr("vocabulary.json", voc_raw)
+                    for ename, ebytes in (extra or []):
+                        zf.writestr(ename, ebytes)
+                return p
+
+            valid_ev = b"[]"
+            valid_voc = b"[]"
+            base_cs = {"events.json": hashlib.sha256(valid_ev).hexdigest(), "vocabulary.json": hashlib.sha256(valid_voc).hexdigest()}
+
+            cases = [
+                ("non_dict_manifest.kcdlj", json.dumps([1, 2, 3]).encode(), valid_ev, valid_voc, None, "invalid_schema_types"),
+                ("bad_sv_bool.kcdlj", json.dumps({"format": "kcdlj-v1", "schema_version": True, "checksums": base_cs}).encode(), valid_ev, valid_voc, None, "incompatible_schema_version"),
+                ("bad_sv_str.kcdlj", json.dumps({"format": "kcdlj-v1", "schema_version": "1", "checksums": base_cs}).encode(), valid_ev, valid_voc, None, "incompatible_schema_version"),
+                ("bad_checksums.kcdlj", json.dumps({"format": "kcdlj-v1", "schema_version": 1, "checksums": ["bad"]}).encode(), valid_ev, valid_voc, None, "invalid_checksums_type"),
+                ("dup_zip.kcdlj", json.dumps({"format": "kcdlj-v1", "schema_version": 1, "checksums": base_cs}).encode(), valid_ev, valid_voc, [("events.json", valid_ev)], "duplicate_zip_entries"),
+                ("extra_zip.kcdlj", json.dumps({"format": "kcdlj-v1", "schema_version": 1, "checksums": base_cs}).encode(), valid_ev, valid_voc, [("evil.txt", b"x")], "unexpected_zip_entries"),
+            ]
+            for fname, man_b, ev_b, voc_b, extra, expected_prefix in cases:
+                p = _make_pkg(fname, man_b, ev_b, voc_b, extra)
+                res = db.import_profile_kcdlj(p, mode="replace", target_profile_id="default")
+                self.assertFalse(res["ok"], fname)
+                self.assertTrue(res["reason"].startswith(expected_prefix), (fname, res))
+
+            # Bad numeric value in vocabulary
+            bad_voc = json.dumps([{"selected_text": "x", "ab_start_s": "not_a_number"}]).encode()
+            bad_num_man = json.dumps({
+                "format": "kcdlj-v1",
+                "schema_version": 1,
+                "checksums": {"events.json": hashlib.sha256(valid_ev).hexdigest(), "vocabulary.json": hashlib.sha256(bad_voc).hexdigest()},
+            }).encode()
+            p_num = _make_pkg("bad_num.kcdlj", bad_num_man, valid_ev, bad_voc)
+            res_num = db.import_profile_kcdlj(p_num, mode="replace", target_profile_id="default")
+            self.assertFalse(res_num["ok"])
+            self.assertEqual(res_num["reason"], "invalid_numeric_value")
+
+            # Numeric voice_path -> controlled error (no AttributeError)
+            bad_vp_ev = json.dumps([{"text_key": "k", "voice_path": 12345}]).encode()
+            bad_vp_man = json.dumps({
+                "format": "kcdlj-v1",
+                "schema_version": 1,
+                "checksums": {"events.json": hashlib.sha256(bad_vp_ev).hexdigest(), "vocabulary.json": hashlib.sha256(valid_voc).hexdigest()},
+            }).encode()
+            res_vp = db.import_profile_kcdlj(_make_pkg("bad_vp.kcdlj", bad_vp_man, bad_vp_ev, valid_voc), mode="replace", target_profile_id="default")
+            self.assertFalse(res_vp["ok"])
+            self.assertEqual(res_vp["reason"], "invalid_record_field")
+
+            # Huge sequence_in_profile (10**30) -> controlled error (no OverflowError)
+            bad_seq_ev = json.dumps([{"text_key": "k", "sequence_in_profile": 10**30}]).encode()
+            bad_seq_man = json.dumps({
+                "format": "kcdlj-v1",
+                "schema_version": 1,
+                "checksums": {"events.json": hashlib.sha256(bad_seq_ev).hexdigest(), "vocabulary.json": hashlib.sha256(valid_voc).hexdigest()},
+            }).encode()
+            res_seq = db.import_profile_kcdlj(_make_pkg("bad_seq.kcdlj", bad_seq_man, bad_seq_ev, valid_voc), mode="replace", target_profile_id="default")
+            self.assertFalse(res_seq["ok"])
+            self.assertEqual(res_seq["reason"], "invalid_numeric_value")
+
+            # Boundary sequence_in_profile=2**63-1 followed by 0 must not OverflowError
+            max_seq_ev = json.dumps([
+                {"text_key": "k1", "sequence_in_profile": 9223372036854775807},
+                {"text_key": "k2", "sequence_in_profile": 0},
+            ]).encode()
+            max_seq_man = json.dumps({
+                "format": "kcdlj-v1",
+                "schema_version": 1,
+                "checksums": {"events.json": hashlib.sha256(max_seq_ev).hexdigest(), "vocabulary.json": hashlib.sha256(valid_voc).hexdigest()},
+            }).encode()
+            res_max_seq = db.import_profile_kcdlj(_make_pkg("max_seq.kcdlj", max_seq_man, max_seq_ev, valid_voc), mode="replace", target_profile_id="default")
+            self.assertFalse(res_max_seq["ok"])
+            self.assertEqual(res_max_seq["reason"], "invalid_numeric_value")
+
+            # Non-string field in manifest.profile (ui_lang={"bad":1}) must not raise ProgrammingError
+            bad_prof_man = json.dumps({
+                "format": "kcdlj-v1",
+                "schema_version": 1,
+                "profile": {"name": "X", "ui_lang": {"bad": 1}},
+                "checksums": base_cs,
+            }).encode()
+            res_prof = db.import_profile_kcdlj(_make_pkg("bad_prof.kcdlj", bad_prof_man, valid_ev, valid_voc), mode="new")
+            self.assertFalse(res_prof["ok"])
+            self.assertEqual(res_prof["reason"], "invalid_profile_meta")
+
+            # User DB must remain completely intact after all rejected imports
+            self.assertEqual(len(db.get_events("default")), 1)
+            self.assertEqual(len(db.get_vocabulary("default")), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

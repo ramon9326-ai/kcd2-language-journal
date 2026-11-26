@@ -15,7 +15,26 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = ROOT / 'experiments' / '04-player-controls' / 'audio_worker.py'
-LOG = Path(r'D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2\kcd.log')
+_ENV_GAME = os.environ.get('KCD2_GAME_DIR', '').strip()
+
+
+def _resolve_default_kcd_log() -> Path:
+    if _ENV_GAME:
+        return Path(_ENV_GAME) / 'kcd.log'
+    try:
+        tools_dir = ROOT / 'tools'
+        if str(tools_dir) not in sys.path:
+            sys.path.insert(0, str(tools_dir))
+        from profile_db import locate_kcd2_game_dir
+        gd = locate_kcd2_game_dir()
+        if gd is not None:
+            return gd / 'kcd.log'
+    except Exception:
+        pass
+    return Path(r'D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2\kcd.log')
+
+
+LOG = _resolve_default_kcd_log()
 MARKERS = {'[LJBRIDGE_TEST] PLAY_CZECH': 'czech', '[LJBRIDGE_TEST] PLAY_ENGLISH': 'english'}
 PLAY_SEQ_RE = re.compile(r'\[LJBRIDGE_PLAY\]\s+seq=(\d+)\s+lang=(czech|english|french|german|japanese|spanish)(?:\s+uid=([^\s]+))?\s*$')
 PLAY_MULTI_RE = re.compile(r'\[LJBRIDGE_PLAY_MULTI\]\s+seqs=([0-9,]+)\s+lang=(czech|english|french|german|japanese|spanish)\s*$')

@@ -184,6 +184,308 @@ class AuditFixesTests(unittest.TestCase):
             finally:
                 win2.close()
 
+    def test_p0_kcdlj_preserves_choice_options_across_new_merge_replace(self) -> None:
+        """Audit P0-1: .kcdlj export/import must preserve choice_options across new, merge, and replace."""
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t)
+            db_src = JournalDatabase(base / "src.db")
+            opts = [
+                {
+                    "index": 0,
+                    "text_key": "k_opt_1",
+                    "selected": True,
+                    "translations": {"Russian": ["Вариант 1"], "Czech": ["Možnost 1"], "English": ["Option 1"]},
+                },
+                {
+                    "index": 1,
+                    "text_key": "k_opt_2",
+                    "selected": False,
+                    "translations": {"Russian": ["Вариант 2"], "Czech": ["Možnost 2"], "English": ["Option 2"]},
+                },
+            ]
+            ch = db_src.append_event({
+                "event_uid": "ch_p0_1",
+                "world_datetime": "23.11.2026 15:00:00",
+                "source_kind": "player_choice",
+                "interaction_type": "player_choice",
+                "role": "protagonist",
+                "speaker_ru": "Генри (Выбор)",
+                "text_key": "k_opt_1",
+                "translations": {"Russian": ["Вариант 1"], "Czech": ["Možnost 1"], "English": ["Option 1"]},
+                "choice_options": opts,
+            })
+            db_src.append_event({
+                "event_uid": "npc_p0_1",
+                "world_datetime": "23.11.2026 15:00:02",
+                "source_kind": "conversation",
+                "role": "npc",
+                "speaker_ru": "NPC (Кузнец)",
+                "text_key": "k_npc_1",
+                "translations": {"Russian": ["Хорошо."]},
+            })
+            self.assertEqual(db_src.link_pending_choice_to_event("npc_p0_1"), 1)
+
+            kcdlj = base / "choices.kcdlj"
+            db_src.export_profile_kcdlj("default", kcdlj)
+
+            for mode in ("new", "merge", "replace"):
+                db_dst = JournalDatabase(base / f"dst_{mode}.db")
+                if mode in ("merge", "replace"):
+                    db_dst.append_event({"event_uid": "pre_ev", "text_key": "pre_k"})
+                res = db_dst.import_profile_kcdlj(
+                    kcdlj,
+                    mode=mode,
+                    target_profile_id=None if mode == "new" else "default",
+                )
+                self.assertTrue(res["ok"], f"mode={mode} failed: {res}")
+                pid = res["profile_id"]
+                evs = db_dst.get_events(profile_id=pid)
+                ch_evs = [e for e in evs if e.get("interaction_type") == "player_choice"]
+                self.assertEqual(len(ch_evs), 1, f"mode={mode} choice count")
+                self.assertEqual(ch_evs[0]["choice_options"], opts, f"mode={mode} choice_options lost")
+                self.assertEqual(ch_evs[0]["choice_node_id"], ch["choice_node_id"])
+                npc_evs = [e for e in evs if e.get("text_key") == "k_npc_1"]
+                self.assertEqual(len(npc_evs), 1)
+                self.assertEqual(ch_evs[0]["linked_event_uid"], npc_evs[0]["event_uid"])
+
+    def test_p0_append_event_keeps_captured_session_on_profile_switch(self) -> None:
+        """Audit P0-2: switching active profile/session must not attach foreign session_id to captured profile."""
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t)
+            db = JournalDatabase(base / "journal.db")
+            ctx_a = db.get_active_context()
+            pid_a = ctx_a["profile_id"]
+            pt_a = ctx_a["playthrough_id"]
+            sess_a = ctx_a["session_id"]
+
+            prof_b = db.create_profile("Profile B", select=True)
+            ctx_b = db.get_active_context()
+            self.assertNotEqual(ctx_b["session_id"], sess_a)
+
+            # 1. Explicit session_id from captured ctx_a must bind to sess_a even though B is active
+            res1 = db.append_event(
+                {"event_uid": "ev_a1", "text_key": "k_a1"},
+                profile_id=pid_a,
+                playthrough_id=pt_a,
+                session_id=sess_a,
+            )
+            self.assertEqual(res1["session_id"], sess_a)
+
+            # 2. Even without explicit session_id, targeting profile A must resolve A's session, NEVER B's
+            res2 = db.append_event(
+                {"event_uid": "ev_a2", "text_key": "k_a2"},
+                profile_id=pid_a,
+                playthrough_id=pt_a,
+            )
+            self.assertEqual(res2["session_id"], sess_a)
+            evs_a = db.get_events(pid_a, pt_a)
+            self.assertTrue(all(e["session_id"] == sess_a for e in evs_a))
+
+            # 3. Mismatched session_id (B's session with A's profile) must raise IntegrityError
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.append_event(
+                    {"event_uid": "ev_bad", "text_key": "k_bad"},
+                    profile_id=pid_a,
+                    playthrough_id=pt_a,
+                    session_id=ctx_b["session_id"],
+                )
+
+    def test_p1_supervisor_batch_retry_on_sqlite_error_no_loss_no_dups(self) -> None:
+        """Audit P0/P1 #3 & #4: transient SQLite error on N-th event retries in-process & across restart without loss/dups."""
+        from journal_supervisor import _deterministic_event_uid, flush_event_batch
+
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t)
+            db = JournalDatabase(base / "journal.db")
+            ctx_a = db.get_active_context()
+
+            # Build 5 SpeakLog events with deterministic UIDs (simulating tailer batch)
+            batch = []
+            for i in range(5):
+                raw = f"[2026-11-23 16:00:0{i}.000] [INFO   ] :: SpeakLog: Localization/dialog/q/k{i} key 'k{i}' volume '100' (speaker 0x1111)"
+                batch.append({
+                    "event_uid": _deterministic_event_uid("ev", ctx_a["profile_id"], ctx_a["playthrough_id"], raw),
+                    "world_datetime": f"23.11.2026 16:00:0{i}",
+                    "text_key": f"k{i}",
+                    "raw": raw,
+                })
+
+            # Simulate transient OperationalError on 2nd event
+            orig_append = db.append_event
+            calls = {"n": 0}
+
+            def flaky_append(ev, **kwargs):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise sqlite3.OperationalError("database is locked")
+                return orig_append(ev, **kwargs)
+
+            db.append_event = flaky_append
+            done1, rem1 = flush_event_batch(db, batch, ctx_a, link_choices=False, label="sfw")
+            self.assertEqual(len(done1), 1)
+            self.assertEqual(len(rem1), 4)
+            self.assertEqual(rem1[0]["text_key"], "k1")
+
+            # Switch active profile to B before retry — remaining 4 must STILL go to ctx_a!
+            db.create_profile("Profile B", select=True)
+            db.append_event = orig_append
+            done2, rem2 = flush_event_batch(db, rem1, ctx_a, link_choices=False, label="sfw")
+            self.assertEqual(len(done2), 4)
+            self.assertEqual(rem2, [])
+
+            # Simulate process restart re-reading all 5 lines from un-advanced checkpoint -> zero duplicates
+            done_restart, rem_restart = flush_event_batch(db, batch, ctx_a, link_choices=False, label="sfw")
+            self.assertEqual(len(done_restart), 5)
+            self.assertEqual(rem_restart, [])
+
+            evs_a = db.get_events(ctx_a["profile_id"], ctx_a["playthrough_id"])
+            self.assertEqual([e["text_key"] for e in evs_a], ["k0", "k1", "k2", "k3", "k4"])
+            self.assertTrue(all(e["session_id"] == ctx_a["session_id"] for e in evs_a))
+
+            # Same check for choice batch: transient error on 2nd of 3 choices
+            choices = [
+                {"event_uid": _deterministic_event_uid("ch", ctx_a["profile_id"], ctx_a["playthrough_id"], f"c{i}"), "text_key": f"ck{i}", "interaction_type": "player_choice", "source_kind": "player_choice", "role": "protagonist", "raw": f"c{i}"}
+                for i in range(3)
+            ]
+            ch_calls = {"n": 0}
+
+            def flaky_choice_append(ev, **kwargs):
+                ch_calls["n"] += 1
+                if ch_calls["n"] == 2:
+                    raise sqlite3.OperationalError("database is locked")
+                return orig_append(ev, **kwargs)
+
+            db.append_event = flaky_choice_append
+            cdone1, crem1 = flush_event_batch(db, choices, ctx_a, link_choices=False, label="choice")
+            self.assertEqual(len(cdone1), 1)
+            self.assertEqual(len(crem1), 2)
+            db.append_event = orig_append
+            cdone2, crem2 = flush_event_batch(db, crem1, ctx_a, link_choices=False, label="choice")
+            self.assertEqual(len(cdone2), 2)
+            self.assertEqual(crem2, [])
+            ch_evs = [e for e in db.get_events(ctx_a["profile_id"], ctx_a["playthrough_id"]) if e.get("interaction_type") == "player_choice"]
+            self.assertEqual([e["text_key"] for e in ch_evs], ["ck0", "ck1", "ck2"])
+
+    def test_p1_choice_lang_autodetect_and_linking_scope(self) -> None:
+        """Audit P1 #6 & #7: resolve_choice_options auto-detects CS/PL/EN; linking respects session, time gap, and cancelled."""
+        import zipfile as _zf
+
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t)
+            loc = base / "Localization"
+            loc.mkdir(parents=True, exist_ok=True)
+            for lang, txt in (
+                ("Czech", "Kde je tady kovárna?"),
+                ("Polish", "Gdzie jest kuźnia?"),
+                ("English", "Where is the smithy?"),
+                ("Russian", "Где здесь кузница?"),
+            ):
+                with _zf.ZipFile(loc / f"{lang}_xml.pak", "w") as zf:
+                    zf.writestr("text_ui_dialog.xml", f"<Table><Row><Cell>dlg_k1</Cell><Cell>{txt}</Cell></Row></Table>")
+
+            store = JournalStore(history_path=base / "h.jsonl", vocab_path=base / "v.json", game_dir=base)
+            # Auto-detect Czech & Polish without game_lang_xml="Russian"
+            tk_cs, tr_cs, _ = store.resolve_choice_options(["Kde je tady kovárna?"], 0, loc_dir=loc, game_lang_xml=None)
+            self.assertEqual(tk_cs, "dlg_k1")
+            self.assertEqual(tr_cs["Russian"], ["Где здесь кузница?"])
+            tk_pl, tr_pl, _ = store.resolve_choice_options(["Gdzie jest kuźnia?"], 0, loc_dir=loc, game_lang_xml=None)
+            self.assertEqual(tk_pl, "dlg_k1")
+            self.assertEqual(tr_pl["English"], ["Where is the smithy?"])
+
+            # Linking scope checks
+            db = JournalDatabase(base / "journal.db")
+            ctx1 = db.get_active_context()
+            # Cancelled choice must NOT link
+            db.append_event({
+                "event_uid": "ch_cancel",
+                "world_datetime": "23.11.2026 17:00:00",
+                "interaction_type": "player_choice",
+                "source_kind": "player_choice",
+                "grouping_confidence": "cancelled",
+                "text_key": "dlg_k1",
+            })
+            db.append_event({
+                "event_uid": "npc_1",
+                "world_datetime": "23.11.2026 17:00:02",
+                "source_kind": "conversation",
+                "text_key": "npc_k1",
+            })
+            self.assertEqual(db.link_pending_choice_to_event("npc_1"), 0)
+
+            # Stale choice (>120s ago) must NOT link
+            db.append_event({
+                "event_uid": "ch_old",
+                "world_datetime": "23.11.2026 17:05:00",
+                "interaction_type": "player_choice",
+                "source_kind": "player_choice",
+                "grouping_confidence": "uncertain",
+                "text_key": "dlg_k1",
+            })
+            db.append_event({
+                "event_uid": "npc_late",
+                "world_datetime": "23.11.2026 17:10:00",
+                "source_kind": "conversation",
+                "text_key": "npc_k2",
+            })
+            self.assertEqual(db.link_pending_choice_to_event("npc_late"), 0)
+
+            # Different session must NOT link
+            ctx2 = db.select_profile(ctx1["profile_id"], ctx1["playthrough_id"])
+            db.append_event({
+                "event_uid": "npc_sess2",
+                "world_datetime": "23.11.2026 17:05:05",
+                "source_kind": "conversation",
+                "text_key": "npc_k3",
+            }, profile_id=ctx2["profile_id"], playthrough_id=ctx2["playthrough_id"], session_id=ctx2["session_id"])
+            self.assertEqual(db.link_pending_choice_to_event("npc_sess2"), 0)
+
+    def test_safe_atomic_write_text_survives_permission_error(self) -> None:
+        """Supervisor must not crash if os.replace raises PermissionError on active_records.jsonl."""
+        from unittest.mock import patch
+        from journal_supervisor import _safe_atomic_write_text
+
+        with tempfile.TemporaryDirectory() as t:
+            target = Path(t) / "active_records.jsonl"
+            target.write_text("old\n", encoding="utf-8")
+            with patch("os.replace", side_effect=PermissionError("locked")):
+                ok = _safe_atomic_write_text(target, "new\n", retries=2)
+            self.assertFalse(ok)
+            self.assertEqual(target.read_text(encoding="utf-8"), "old\n")
+            self.assertEqual(list(Path(t).glob("*.tmp")), [])
+
+    def test_uncertain_choice_displays_uncertain_marker_in_desktop(self) -> None:
+        """Unconfirmed player_choice (grouping_confidence='uncertain') must not claim 'Выбранный ответ'."""
+        from desktop.app import MainWindow
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t)
+            db = JournalDatabase(base / "journal.db")
+            db.append_event({
+                "event_uid": "ch_unc",
+                "world_datetime": "23.11.2026 19:33:15",
+                "source_kind": "player_choice",
+                "interaction_type": "player_choice",
+                "grouping_confidence": "uncertain",
+                "role": "protagonist",
+                "speaker_ru": "Генри (Выбор)",
+                "text_key": "ui_end_topic",
+                "translations": {"Russian": ["Закончить разговор"]},
+            })
+            win = MainWindow(db_path=base / "journal.db", game_dir=None, migrate_legacy=False)
+            try:
+                win.tabs.setCurrentWidget(win.tab_convs)
+                line_item = win.conv_lines.item(0)
+                line_txt = line_item.text()
+                self.assertIn("Генри (Выбор)", line_txt)
+                self.assertIn("неподтверждённый", line_item.toolTip())
+                self.assertNotIn("Выбранный ответ", line_txt)
+                top = win.choices_tree.topLevelItem(0)
+                self.assertIn("[В1 ?]", top.child(0).text(0))
+            finally:
+                win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

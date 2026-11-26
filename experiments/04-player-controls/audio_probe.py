@@ -18,14 +18,109 @@ import soundfile as sf
 import os
 
 ROOT = Path(__file__).resolve().parents[2]
+TOOLS_DIR = ROOT / 'tools'
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 DEFAULT_RECORDS = ROOT / 'logs' / 'capture_first_enriched.jsonl'
 _ENV_GAME = os.environ.get('KCD2_GAME_DIR', '').strip()
-GAME_LOC = (Path(_ENV_GAME) / 'Localization') if _ENV_GAME else Path(r'D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2\Localization')
+
+
+def _resolve_game_loc() -> Path:
+    if os.environ.get('KCDLJ_STRICT_TEST_ISOLATION') == '1':
+        from profile_db import locate_kcd2_game_dir
+        return locate_kcd2_game_dir() / 'Localization'
+    if _ENV_GAME:
+        return Path(_ENV_GAME) / 'Localization'
+    try:
+        from profile_db import locate_kcd2_game_dir
+        gd = locate_kcd2_game_dir()
+        if gd is not None:
+            return gd / 'Localization'
+    except Exception:
+        pass
+    return Path(r'D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2\Localization')
+
+
+GAME_LOC = _resolve_game_loc()
 CACHE = ROOT / 'local_voice_cache' / 'czech'
 MAX_ENCODED = 32 * 1024 * 1024
 MAX_SECONDS = 120
 SUPPORTED_VOICE_LANGUAGES = ('czech', 'english', 'french', 'german', 'japanese', 'spanish')
-_PAK_NAMELIST_CACHE: dict[str, set[str]] = {}
+_PAK_NAMELIST_CACHE: dict[str, dict[str, str]] = {}
+_DISK_INDEX_CACHE_DIR: Path | None = None
+
+
+def _load_pak_names_map(pak_path: Path, cache_dir: Path | None = None) -> tuple[dict[str, str], bool]:
+    """Return {casefold_name: orig_name} for a voice PAK, using RAM cache and optional disk TOC cache."""
+    key = str(pak_path.resolve())
+    cached = _PAK_NAMELIST_CACHE.get(key)
+    if cached is not None:
+        return cached, False
+
+    toc_file: Path | None = None
+    st = None
+    if cache_dir is not None:
+        try:
+            st = pak_path.stat()
+            toc_file = Path(cache_dir) / f'{pak_path.name}.toc.json'
+            if toc_file.is_file():
+                raw = json.loads(toc_file.read_text(encoding='utf-8'))
+                if (
+                    isinstance(raw, dict)
+                    and raw.get('size') == st.st_size
+                    and raw.get('mtime_ns') == st.st_mtime_ns
+                    and isinstance(raw.get('names'), dict)
+                ):
+                    _PAK_NAMELIST_CACHE[key] = raw['names']
+                    return raw['names'], True
+        except (OSError, ValueError, TypeError):
+            pass
+
+    try:
+        with zipfile.ZipFile(pak_path) as pak:
+            names_map = {n.casefold(): n for n in pak.namelist()}
+    except (zipfile.BadZipFile, OSError):
+        return {}, False
+    _PAK_NAMELIST_CACHE[key] = names_map
+
+    if toc_file is not None and st is not None:
+        try:
+            toc_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = toc_file.with_suffix('.tmp')
+            tmp.write_text(
+                json.dumps(
+                    {'size': st.st_size, 'mtime_ns': st.st_mtime_ns, 'names': names_map},
+                    ensure_ascii=False,
+                ),
+                encoding='utf-8',
+            )
+            os.replace(tmp, toc_file)
+        except OSError:
+            pass
+    return names_map, False
+
+
+def warmup_pak_index(languages=None, loc_dir: Path | None = None, cache_dir: Path | None = None) -> dict:
+    """Pre-populate in-memory PAK TOC cache (and optional disk TOC cache) for installed voice PAKs."""
+    loc = Path(loc_dir) if loc_dir else GAME_LOC
+    if not loc.is_dir():
+        return {'paks': 0, 'entries': 0, 'from_disk': 0}
+    langs = list(languages) if languages else list(SUPPORTED_VOICE_LANGUAGES)
+    paks_loaded = 0
+    entries = 0
+    from_disk = 0
+    for lang in langs:
+        paks = sorted(loc.glob(f'{lang}-part*.pak'))
+        ipl = loc / f'IPL_{lang}.pak'
+        if ipl.is_file():
+            paks.append(ipl)
+        for pak_path in paks:
+            names_map, hit_disk = _load_pak_names_map(pak_path, cache_dir=cache_dir)
+            paks_loaded += 1
+            entries += len(names_map)
+            if hit_disk:
+                from_disk += 1
+    return {'paks': paks_loaded, 'entries': entries, 'from_disk': from_disk}
 
 
 def _find_voice_in_loc_paks(language, rel_path):
@@ -35,14 +130,26 @@ def _find_voice_in_loc_paks(language, rel_path):
         paks.append(ipl)
     cf = rel_path.casefold()
     for pak_path in paks:
-        key = str(pak_path.resolve())
-        names_map = _PAK_NAMELIST_CACHE.get(key)
-        if names_map is None:
-            with zipfile.ZipFile(pak_path) as pak:
-                names_map = {n.casefold(): n for n in pak.namelist()}
-            _PAK_NAMELIST_CACHE[key] = names_map
+        names_map, _ = _load_pak_names_map(pak_path, cache_dir=_DISK_INDEX_CACHE_DIR)
         if cf in names_map:
             return pak_path, names_map[cf]
+    return None, None
+
+
+def _find_voice_by_text_key(language, text_key):
+    if not text_key:
+        return None, None
+    paks = sorted(GAME_LOC.glob(f'{language}-part*.pak'))
+    ipl = GAME_LOC / f'IPL_{language}.pak'
+    if ipl.is_file():
+        paks.append(ipl)
+    suffix_under = f'_{text_key.casefold()}.ogg'
+    suffix_slash = f'/{text_key.casefold()}.ogg'
+    for pak_path in paks:
+        names_map, _ = _load_pak_names_map(pak_path, cache_dir=_DISK_INDEX_CACHE_DIR)
+        for cf, orig in names_map.items():
+            if cf.endswith(suffix_under) or cf.endswith(suffix_slash):
+                return pak_path, orig
     return None, None
 
 
@@ -105,9 +212,12 @@ def read_entry(record_file, sequence, language, event_uid=None, allow_legacy_fal
             if vp.lower().startswith('localization/'):
                 vp = vp[len('localization/'):]
             rel_path = vp if vp.lower().endswith('.ogg') else f'{vp}.ogg'
-        if not rel_path:
-            raise ValueError(f'No {language} voice candidate or relative voice path for sequence {sequence}')
-        pak_path, real_name = _find_voice_in_loc_paks(language, rel_path)
+        if rel_path:
+            pak_path, real_name = _find_voice_in_loc_paks(language, rel_path)
+        else:
+            pak_path, real_name = _find_voice_by_text_key(language, str(record.get('text_key') or ''))
+            if pak_path is None:
+                raise ValueError(f'No {language} voice candidate or relative voice path for sequence {sequence}')
         if pak_path is None:
             raise ValueError(f'Voice pack for {language} not installed or missing {rel_path}')
         archive = pak_path.resolve(strict=True)

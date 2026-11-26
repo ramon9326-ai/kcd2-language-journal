@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -21,6 +22,9 @@ KCDLJ_FORMAT = "kcdlj-v1"
 
 def get_default_data_dir() -> Path:
     """Return persistent user data directory (%LOCALAPPDATA%/KCD2LanguageJournal on Windows)."""
+    env_dir = os.environ.get("KCDLJ_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
     if os.name == "nt":
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
@@ -29,16 +33,46 @@ def get_default_data_dir() -> Path:
 
 
 def locate_kcd2_game_dir(explicit_dir: Path | None = None) -> Path | None:
-    """Auto-detect Kingdom Come: Deliverance II installation via explicit path, Steam VDF, or default."""
+    """Auto-detect Kingdom Come: Deliverance II installation via explicit path, env, settings, Steam VDF, or default."""
+    if os.environ.get("KCDLJ_STRICT_TEST_ISOLATION") == "1":
+        supplied = explicit_dir if explicit_dir is not None else os.environ.get("KCD2_GAME_DIR", "").strip()
+        if not supplied:
+            raise ValueError("Strict test isolation requires an explicit game directory")
+        game_dir = Path(supplied).resolve()
+        if not (game_dir / "Localization").is_dir():
+            raise ValueError(f"Invalid test game directory: {game_dir}")
+        env_dir = os.environ.get("KCD2_GAME_DIR", "").strip()
+        if explicit_dir is not None and env_dir and game_dir != Path(env_dir).resolve():
+            raise ValueError(f"Test game directory differs from KCD2_GAME_DIR: {game_dir}")
+        return game_dir
     candidates: list[Path] = []
     if explicit_dir is not None:
         candidates.append(Path(explicit_dir))
+    env_game = os.environ.get("KCD2_GAME_DIR", "").strip()
+    if env_game:
+        candidates.append(Path(env_game))
+    try:
+        saved_gd = str(load_capture_settings().get("game_dir") or "").strip()
+        if saved_gd:
+            candidates.append(Path(saved_gd))
+    except Exception:
+        pass
 
     if os.name == "nt":
-        steam_roots = [
+        steam_roots: list[Path] = []
+        try:
+            from steam_launch import find_steam_path
+            sp = find_steam_path()
+            if sp is not None:
+                steam_roots.append(sp)
+        except Exception:
+            pass
+        for fallback_root in (
             Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam",
             Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Steam",
-        ]
+        ):
+            if fallback_root not in steam_roots:
+                steam_roots.append(fallback_root)
         for sroot in steam_roots:
             vdf = sroot / "steamapps" / "libraryfolders.vdf"
             if vdf.is_file():
@@ -58,10 +92,15 @@ def locate_kcd2_game_dir(explicit_dir: Path | None = None) -> Path | None:
     return None
 
 
-def _normalize_rel_voice_path(raw_path: str | None) -> str:
+def _normalize_rel_voice_path(raw_path: object) -> str:
     """Convert any absolute or backslash game voice path into a portable relative Localization/... path."""
-    if not raw_path:
+    if raw_path is None or raw_path == "":
         return ""
+    if not isinstance(raw_path, str):
+        if isinstance(raw_path, (int, float)) and not isinstance(raw_path, bool):
+            raw_path = str(raw_path)
+        else:
+            return ""
     norm = raw_path.replace("\\", "/").strip()
     idx = norm.lower().find("localization/")
     if idx >= 0:
@@ -92,9 +131,8 @@ class JournalDatabase:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA foreign_keys=ON")
             with conn:
                 yield conn
         finally:
@@ -102,6 +140,10 @@ class JournalDatabase:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                pass
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -212,9 +254,21 @@ class JournalDatabase:
                 ("dialogue_session_id", "TEXT NOT NULL DEFAULT ''"),
                 ("choice_node_id", "TEXT NOT NULL DEFAULT ''"),
                 ("linked_event_uid", "TEXT NOT NULL DEFAULT ''"),
+                ("choice_options_json", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE events ADD COLUMN {col_name} {col_def}")
+            vocab_cols = {r["name"] for r in conn.execute("PRAGMA table_info(vocabulary)").fetchall()}
+            if "voice_path" not in vocab_cols:
+                conn.execute("ALTER TABLE vocabulary ADD COLUMN voice_path TEXT NOT NULL DEFAULT ''")
+            conn.execute(
+                """UPDATE vocabulary
+                   SET voice_path = COALESCE(
+                       (SELECT e.voice_path FROM events e WHERE e.event_uid = vocabulary.event_uid LIMIT 1),
+                       ''
+                   )
+                   WHERE voice_path = '' AND event_uid != ''"""
+            )
             conn.execute(
                 "INSERT OR IGNORE INTO schema_meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
@@ -455,27 +509,82 @@ class JournalDatabase:
             rows = conn.execute("SELECT * FROM quarantine_events ORDER BY rowid").fetchall()
             return [dict(r) for r in rows]
 
-    def append_event(self, ev: dict, profile_id: str | None = None, playthrough_id: str | None = None) -> dict:
-        ctx = self.get_active_context()
-        pid = profile_id or ctx["profile_id"]
-        ptid = playthrough_id or ctx["playthrough_id"]
-        sid = ctx["session_id"]
+    def append_event(
+        self,
+        ev: dict,
+        profile_id: str | None = None,
+        playthrough_id: str | None = None,
+        session_id: str | None = None,
+    ) -> dict:
         with self._connect() as conn:
+            st = conn.execute(
+                "SELECT active_profile_id, active_playthrough_id, active_session_id FROM app_state WHERE id=1"
+            ).fetchone()
+            pid = profile_id or (st["active_profile_id"] if st else "default")
+            ptid = playthrough_id or (st["active_playthrough_id"] if st else "pt_default_1")
+            if session_id is not None:
+                sid = session_id
+                sess_row = conn.execute(
+                    "SELECT session_id FROM sessions WHERE session_id=? AND profile_id=? AND playthrough_id=?",
+                    (sid, pid, ptid),
+                ).fetchone()
+                if not sess_row:
+                    raise sqlite3.IntegrityError(
+                        f"session_id {sid!r} does not belong to profile={pid!r}, playthrough={ptid!r}"
+                    )
+            else:
+                sid = None
+                if st and st["active_profile_id"] == pid and st["active_playthrough_id"] == ptid and st["active_session_id"]:
+                    cand_sid = st["active_session_id"]
+                    sess_row = conn.execute(
+                        "SELECT session_id FROM sessions WHERE session_id=? AND profile_id=? AND playthrough_id=?",
+                        (cand_sid, pid, ptid),
+                    ).fetchone()
+                    if sess_row:
+                        sid = sess_row["session_id"]
+                if sid is None:
+                    sess_row = conn.execute(
+                        "SELECT session_id FROM sessions WHERE profile_id=? AND playthrough_id=? ORDER BY rowid DESC LIMIT 1",
+                        (pid, ptid),
+                    ).fetchone()
+                    if sess_row:
+                        sid = sess_row["session_id"]
+                    else:
+                        pt_row = conn.execute(
+                            "SELECT playthrough_id FROM playthroughs WHERE profile_id=? AND playthrough_id=?",
+                            (pid, ptid),
+                        ).fetchone()
+                        if not pt_row:
+                            raise sqlite3.IntegrityError(
+                                f"Invalid target profile={pid!r} or playthrough={ptid!r}"
+                            )
+                        sid = f"sess_{uuid.uuid4().hex[:10]}"
+                        conn.execute(
+                            "INSERT INTO sessions(session_id, profile_id, playthrough_id, started_at) VALUES(?,?,?,?)",
+                            (sid, pid, ptid, time.strftime("%Y-%m-%dT%H:%M:%S")),
+                        )
             max_seq = conn.execute(
                 "SELECT COALESCE(MAX(sequence_in_profile), 0) FROM events WHERE profile_id=?", (pid,)
             ).fetchone()[0]
             seq = int(max_seq) + 1
             uid = ev.get("event_uid") or f"ev_{uuid.uuid4().hex[:12]}"
             rel_voice = _normalize_rel_voice_path(ev.get("voice_path"))
-            conn.execute(
+            choice_node_id = str(ev.get("choice_node_id") or "")
+            if ev.get("interaction_type") == "player_choice" and not choice_node_id:
+                choice_cnt = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE profile_id=? AND interaction_type='player_choice'",
+                    (pid,),
+                ).fetchone()[0]
+                choice_node_id = f"В{int(choice_cnt) + 1}"
+            result = conn.execute(
                 """INSERT OR IGNORE INTO events(
                     event_uid, profile_id, playthrough_id, session_id, sequence_in_profile,
                     world_datetime, game_time, voice_path, text_key, role, source_kind,
                     grouping_confidence, scene_group, speaker_ru, speaker_en, speaker_cs,
                     speaker_pl, speaker_address_ephemeral, translations_json, raw_line,
                     interaction_type, speaker_id, speaker_confidence, speaker_origin,
-                    dialogue_session_id, choice_node_id, linked_event_uid
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    dialogue_session_id, choice_node_id, linked_event_uid, choice_options_json
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     uid, pid, ptid, sid, seq,
                     ev.get("world_datetime", ""),
@@ -498,11 +607,159 @@ class JournalDatabase:
                     ev.get("speaker_confidence", ""),
                     ev.get("speaker_origin", ""),
                     ev.get("dialogue_session_id", ""),
-                    ev.get("choice_node_id", ""),
+                    choice_node_id,
                     ev.get("linked_event_uid", ""),
+                    json.dumps(ev.get("choice_options") or [], ensure_ascii=False),
                 ),
             )
-        return {"event_uid": uid, "profile_id": pid, "playthrough_id": ptid, "sequence_in_profile": seq}
+        return {
+            "event_uid": uid,
+            "profile_id": pid,
+            "playthrough_id": ptid,
+            "session_id": sid,
+            "sequence_in_profile": seq,
+            "choice_node_id": choice_node_id,
+            "inserted": result.rowcount == 1,
+        }
+
+    def link_pending_choice_to_event(
+        self,
+        next_event_uid: str,
+        profile_id: str | None = None,
+        playthrough_id: str | None = None,
+        max_gap_seconds: float = 120.0,
+    ) -> int:
+        """Link the most recent unlinked player_choice in the same session & time window to the following dialogue event."""
+        if not next_event_uid:
+            return 0
+        from datetime import datetime as _dt
+
+        ctx = self.get_active_context()
+        pid = profile_id or ctx["profile_id"]
+        ptid = playthrough_id if playthrough_id is not None else ctx["playthrough_id"]
+        with self._connect() as conn:
+            next_row = conn.execute(
+                "SELECT session_id, world_datetime FROM events WHERE event_uid=? AND profile_id=? AND playthrough_id=?",
+                (next_event_uid, pid, ptid),
+            ).fetchone()
+            if not next_row:
+                return 0
+            row = conn.execute(
+                """SELECT event_uid, world_datetime FROM events
+                   WHERE profile_id=? AND playthrough_id=? AND session_id=?
+                     AND interaction_type='player_choice'
+                     AND COALESCE(grouping_confidence, '')!='cancelled'
+                     AND COALESCE(linked_event_uid, '')='' AND event_uid!=?
+                   ORDER BY sequence_in_profile DESC LIMIT 1""",
+                (pid, ptid, next_row["session_id"], next_event_uid),
+            ).fetchone()
+            if not row:
+                return 0
+            dt_next_raw = str(next_row["world_datetime"] or "").strip()
+            dt_ch_raw = str(row["world_datetime"] or "").strip()
+            if dt_next_raw and dt_ch_raw:
+                try:
+                    dt_next = _dt.strptime(dt_next_raw, "%d.%m.%Y %H:%M:%S")
+                    dt_ch = _dt.strptime(dt_ch_raw, "%d.%m.%Y %H:%M:%S")
+                    gap = (dt_next - dt_ch).total_seconds()
+                    if gap < 0 or gap > max_gap_seconds:
+                        return 0
+                except ValueError:
+                    pass
+            conn.execute(
+                "UPDATE events SET linked_event_uid=? WHERE event_uid=?",
+                (next_event_uid, row["event_uid"]),
+            )
+            self._bump_history_generation(conn)
+            return 1
+
+    @staticmethod
+    def _norm_sub_txt(s: str) -> str:
+        s = re.sub(r"<[^>]+>", " ", str(s or ""))
+        return re.sub(r"\s+", " ", s).strip().casefold()
+
+    def apply_subtitle_speaker(
+        self,
+        speaker_name: str | dict[str, str],
+        subtitle_text: str,
+        is_player: bool = False,
+        profile_id: str | None = None,
+        playthrough_id: str | None = None,
+    ) -> int:
+        """Update recent unresolved/generic NPC events when in-game SetSubtitles reveals the real name."""
+        if isinstance(speaker_name, dict):
+            spk_ru = str(speaker_name.get("ru") or speaker_name.get("en") or "").strip()
+            spk_en = str(speaker_name.get("en") or spk_ru).strip()
+            spk_cs = str(speaker_name.get("cs") or spk_en).strip()
+            spk_pl = str(speaker_name.get("pl") or spk_en).strip()
+        else:
+            spk_ru = spk_en = spk_cs = spk_pl = str(speaker_name or "").strip()
+        sub_raw = str(subtitle_text or "").strip()
+        sub_key = (sub_raw[1:] if sub_raw.startswith("@") else sub_raw) if (sub_raw and " " not in sub_raw) else ""
+        norm_sub = self._norm_sub_txt(sub_raw)
+        if not spk_ru or (not norm_sub and not sub_key) or is_player:
+            return 0
+        ctx = self.get_active_context()
+        pid = profile_id or ctx["profile_id"]
+        ptid = playthrough_id if playthrough_id is not None else ctx["playthrough_id"]
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT event_uid, session_id, text_key, speaker_ru, speaker_origin, speaker_confidence,
+                          speaker_address_ephemeral, translations_json
+                   FROM events WHERE profile_id=? AND playthrough_id=?
+                   ORDER BY sequence_in_profile DESC LIMIT 120""",
+                (pid, ptid),
+            ).fetchall()
+            matched_uids: list[str] = []
+            matched_addrs: set[tuple[str, str]] = set()
+            for r in rows:
+                if r["speaker_origin"] == "user_override" or r["speaker_confidence"] == "confirmed":
+                    continue
+                hit = bool(sub_key and (r["text_key"] or "") == sub_key)
+                if not hit and norm_sub:
+                    tr = json.loads(r["translations_json"] or "{}")
+                    for vals in tr.values():
+                        cand_list = vals if isinstance(vals, list) else [vals]
+                        for v in cand_list:
+                            nv = self._norm_sub_txt(str(v or ""))
+                            if nv and (nv == norm_sub or (len(norm_sub) >= 16 and (norm_sub in nv or nv in norm_sub))):
+                                hit = True
+                                break
+                        if hit:
+                            break
+                if hit:
+                    matched_uids.append(r["event_uid"])
+                    addr = str(r["speaker_address_ephemeral"] or "").strip()
+                    sid = str(r["session_id"] or "").strip()
+                    if addr and sid:
+                        matched_addrs.add((sid, addr))
+
+            if not matched_uids:
+                return 0
+            lbl_ru = f"NPC ({spk_ru})"
+            lbl_en = f"NPC ({spk_en})"
+            lbl_cs = f"NPC ({spk_cs})"
+            lbl_pl = f"NPC ({spk_pl})"
+            sid_val = f"npc:{spk_en.casefold()}"
+            for uid in matched_uids:
+                conn.execute(
+                    """UPDATE events SET speaker_ru=?, speaker_en=?, speaker_cs=?, speaker_pl=?,
+                       speaker_id=?, speaker_confidence='confirmed', speaker_origin='subtitle_ui'
+                       WHERE event_uid=?""",
+                    (lbl_ru, lbl_en, lbl_cs, lbl_pl, sid_val, uid),
+                )
+            for sess_id, addr in matched_addrs:
+                conn.execute(
+                    """UPDATE events SET speaker_ru=?, speaker_en=?, speaker_cs=?, speaker_pl=?,
+                       speaker_id=?, speaker_confidence='inferred', speaker_origin='subtitle_ui_addr'
+                       WHERE profile_id=? AND playthrough_id=? AND session_id=? AND speaker_address_ephemeral=?
+                         AND speaker_origin!='user_override' AND speaker_confidence!='confirmed'
+                         AND role!='protagonist'""",
+                    (lbl_ru, lbl_en, lbl_cs, lbl_pl, sid_val, pid, ptid, sess_id, addr),
+                )
+            self._bump_history_generation(conn)
+            return len(matched_uids)
 
     def list_group_overrides(
         self,
@@ -591,7 +848,11 @@ class JournalDatabase:
         resolved_by_key: dict[tuple[str, str], dict] = {}
         updates: list[dict] = []
         for ev in events:
-            if ev.get("speaker_origin") == "user_override" or ev.get("source_kind") == "player_choice":
+            if (
+                ev.get("speaker_origin") in {"user_override", "subtitle_ui"}
+                or ev.get("source_kind") == "player_choice"
+                or ev.get("interaction_type") == "player_choice"
+            ):
                 continue
             cls = classify_speech_event(
                 ev.get("voice_path"),
@@ -605,8 +866,8 @@ class JournalDatabase:
                 cls["speaker_en"] = ev.get("speaker_en") or "Henry (Hero)"
                 cls["speaker_id"] = "hero:henry"
                 cls["speaker_unresolved"] = False
-            # Preserve existing scene_group if already set to non-default
-            if ev.get("scene_group") and ev.get("scene_group") != "world":
+            # Preserve existing non-default scene_group only when new classification falls back to world
+            if cls.get("scene_group") == "world" and ev.get("scene_group") and ev.get("scene_group") != "world":
                 cls["scene_group"] = ev["scene_group"]
             ev["_cls"] = cls
             addr = str(ev.get("speaker_address_ephemeral") or "")
@@ -651,24 +912,40 @@ class JournalDatabase:
                 self._bump_history_generation(conn)
         return len(updates)
 
+    @staticmethod
+    def _deserialize_event_row(r: sqlite3.Row) -> dict:
+        d = dict(r)
+        d["translations"] = json.loads(d.pop("translations_json") or "{}")
+        raw_opts = d.pop("choice_options_json", "") or ""
+        try:
+            d["choice_options"] = json.loads(raw_opts) if raw_opts else []
+        except ValueError:
+            d["choice_options"] = []
+        return d
+
     def get_events(self, profile_id: str | None = None, playthrough_id: str | None = None) -> list[dict]:
         pid = profile_id or self.get_active_context()["profile_id"]
-        with self._connect() as conn:
-            if playthrough_id:
-                rows = conn.execute(
-                    "SELECT * FROM events WHERE profile_id=? AND playthrough_id=? ORDER BY sequence_in_profile",
-                    (pid, playthrough_id),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM events WHERE profile_id=? ORDER BY sequence_in_profile", (pid,)
-                ).fetchall()
-            out = []
-            for r in rows:
-                d = dict(r)
-                d["translations"] = json.loads(d.pop("translations_json") or "{}")
-                out.append(d)
-            return out
+        last_exc: sqlite3.OperationalError | None = None
+        for attempt in range(3):
+            try:
+                with self._connect() as conn:
+                    if playthrough_id:
+                        rows = conn.execute(
+                            "SELECT * FROM events WHERE profile_id=? AND playthrough_id=? ORDER BY sequence_in_profile",
+                            (pid, playthrough_id),
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            "SELECT * FROM events WHERE profile_id=? ORDER BY sequence_in_profile", (pid,)
+                        ).fetchall()
+                    return [self._deserialize_event_row(r) for r in rows]
+            except sqlite3.OperationalError as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                raise
+        raise last_exc  # pragma: no cover
 
     def get_event_by_seq(
         self,
@@ -684,22 +961,14 @@ class JournalDatabase:
                 "SELECT * FROM events WHERE profile_id=? AND playthrough_id=? AND sequence_in_profile=? LIMIT 1",
                 (pid, ptid, int(sequence_in_profile)),
             ).fetchone()
-            if not row:
-                return None
-            d = dict(row)
-            d["translations"] = json.loads(d.pop("translations_json") or "{}")
-            return d
+            return self._deserialize_event_row(row) if row else None
 
     def get_event_by_uid(self, event_uid: str) -> dict | None:
         if not event_uid:
             return None
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM events WHERE event_uid=? LIMIT 1", (event_uid,)).fetchone()
-            if not row:
-                return None
-            d = dict(row)
-            d["translations"] = json.loads(d.pop("translations_json") or "{}")
-            return d
+            return self._deserialize_event_row(row) if row else None
 
     def format_clipboard_card(
         self,
@@ -838,9 +1107,9 @@ class JournalDatabase:
             return cur.rowcount
 
     def export_vocabulary(self, out_dir: Path | None = None, profile_id: str | None = None) -> dict[str, str]:
-        from journal_store import EXPORT_DIR, atomic_write_text
+        from journal_store import atomic_write_text, get_runtime_storage_dir
 
-        target_dir = Path(out_dir) if out_dir is not None else EXPORT_DIR
+        target_dir = Path(out_dir) if out_dir is not None else (get_runtime_storage_dir() / "exports")
         target_dir.mkdir(parents=True, exist_ok=True)
         cards = self.get_vocabulary(profile_id=profile_id)
         json_path = target_dir / "vocabulary_export.json"
@@ -889,23 +1158,29 @@ class JournalDatabase:
         ab_start_s: float = 0.0,
         ab_end_s: float = 0.0,
         translations: dict | None = None,
+        voice_path: str = "",
     ) -> dict:
         ctx = self.get_active_context()
         pid = profile_id or ("__shared__" if ctx["shared_vocab"] else ctx["profile_id"])
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
         cid = f"card_{uuid.uuid4().hex[:12]}"
         with self._connect() as conn:
+            vp = str(voice_path or "")
+            if not vp and event_uid:
+                row = conn.execute("SELECT voice_path FROM events WHERE event_uid=? LIMIT 1", (event_uid,)).fetchone()
+                if row and row["voice_path"]:
+                    vp = str(row["voice_path"])
             conn.execute(
                 """INSERT INTO vocabulary(
                     card_id, profile_id, event_uid, sequence_in_profile, text_key,
                     selected_text, source_lang, user_translation, note, status,
-                    ab_start_s, ab_end_s, translations_json, created_at, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ab_start_s, ab_end_s, translations_json, voice_path, created_at, updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     cid, pid, event_uid, sequence_in_profile, text_key,
                     selected_text, source_lang, user_translation, note, status,
                     ab_start_s, ab_end_s, json.dumps(translations or {}, ensure_ascii=False),
-                    now, now,
+                    vp, now, now,
                 ),
             )
         return {"card_id": cid, "profile_id": pid}
@@ -1099,9 +1374,16 @@ class JournalDatabase:
 
         try:
             with zipfile.ZipFile(p, "r") as zf:
-                names = set(zf.namelist())
-                if not {"manifest.json", "events.json", "vocabulary.json"}.issubset(names):
+                raw_names = zf.namelist()
+                if len(raw_names) != len(set(raw_names)):
+                    return {"ok": False, "reason": "duplicate_zip_entries"}
+                names = set(raw_names)
+                required = {"manifest.json", "events.json", "vocabulary.json"}
+                if not required.issubset(names):
                     return {"ok": False, "reason": "missing_required_entries"}
+                unexpected = sorted(names - required)
+                if unexpected:
+                    return {"ok": False, "reason": f"unexpected_zip_entries:{','.join(unexpected[:5])}"}
                 total_uncompressed = 0
                 for req_name in ("manifest.json", "events.json", "vocabulary.json"):
                     info = zf.getinfo(req_name)
@@ -1120,7 +1402,6 @@ class JournalDatabase:
             manifest = json.loads(man_raw.decode("utf-8"))
             events = json.loads(ev_raw.decode("utf-8"))
             vocab = json.loads(voc_raw.decode("utf-8"))
-            overrides_in = manifest.get("group_overrides") or []
         except (UnicodeDecodeError, ValueError) as exc:
             return {"ok": False, "reason": f"invalid_json:{exc}"}
 
@@ -1129,24 +1410,142 @@ class JournalDatabase:
         if any(not isinstance(e, dict) for e in events) or any(not isinstance(c, dict) for c in vocab):
             return {"ok": False, "reason": "invalid_record_type"}
 
-        if manifest.get("format") != KCDLJ_FORMAT or int(manifest.get("schema_version", 0)) != SCHEMA_VERSION:
+        sv = manifest.get("schema_version")
+        if manifest.get("format") != KCDLJ_FORMAT or not isinstance(sv, int) or isinstance(sv, bool) or sv != SCHEMA_VERSION:
             return {"ok": False, "reason": "incompatible_schema_version"}
 
-        cs = manifest.get("checksums") or {}
+        cs = manifest.get("checksums")
+        if not isinstance(cs, dict):
+            return {"ok": False, "reason": "invalid_checksums_type"}
         if cs.get("events.json") != _sha256_bytes(ev_raw) or cs.get("vocabulary.json") != _sha256_bytes(voc_raw):
             return {"ok": False, "reason": "checksum_mismatch"}
 
-        prof_meta = manifest.get("profile") or {}
+        prof_meta = manifest.get("profile")
+        if prof_meta is None:
+            prof_meta = {}
         if not isinstance(prof_meta, dict):
             return {"ok": False, "reason": "invalid_profile_meta"}
-        src_pts = manifest.get("playthroughs") or []
-        src_sessions = manifest.get("sessions") or []
+        src_pts = manifest.get("playthroughs")
+        src_sessions = manifest.get("sessions")
+        if src_pts is None:
+            src_pts = []
+        if src_sessions is None:
+            src_sessions = []
         if not isinstance(src_pts, list) or not isinstance(src_sessions, list):
             return {"ok": False, "reason": "invalid_hierarchy_meta"}
+        if any(not isinstance(pt, dict) for pt in src_pts) or any(not isinstance(s, dict) for s in src_sessions):
+            return {"ok": False, "reason": "invalid_hierarchy_meta"}
+
+        overrides_in = manifest.get("group_overrides")
+        if overrides_in is None:
+            overrides_in = []
+        if not isinstance(overrides_in, list) or any(not isinstance(ov, dict) for ov in overrides_in):
+            return {"ok": False, "reason": "invalid_group_overrides"}
+
+        raw_anchors = manifest.get("group_anchors")
+        if raw_anchors is None:
+            raw_anchors = {}
+        if not isinstance(raw_anchors, dict):
+            return {"ok": False, "reason": "invalid_group_anchors"}
+
+        def _parse_int_field(val: object, default: int = 0) -> int:
+            if val is None or val == "":
+                return default
+            if isinstance(val, bool) or not isinstance(val, (int, float, str)):
+                raise ValueError("invalid_int")
+            if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+                raise ValueError("invalid_int")
+            parsed = int(val)
+            # Reserve headroom for subsequent sequence increments (max_seq += 1) within SQLite 64-bit signed int
+            if parsed < 0 or parsed > 4611686018427387904:
+                raise ValueError("int_out_of_range")
+            return parsed
+
+        def _parse_float_field(val: object, default: float = 0.0) -> float:
+            if val is None or val == "":
+                return default
+            if isinstance(val, bool) or not isinstance(val, (int, float, str)):
+                raise ValueError("invalid_float")
+            f = float(val)
+            if math.isnan(f) or math.isinf(f):
+                raise ValueError("invalid_float")
+            return f
+
+        try:
+            parsed_ev_seqs = [_parse_int_field(ev.get("sequence_in_profile"), 0) for ev in events]
+            parsed_vocab_nums = [
+                (
+                    _parse_int_field(card.get("sequence_in_profile"), 0),
+                    _parse_float_field(card.get("ab_start_s"), 0.0),
+                    _parse_float_field(card.get("ab_end_s"), 0.0),
+                )
+                for card in vocab
+            ]
+        except (TypeError, ValueError, OverflowError):
+            return {"ok": False, "reason": "invalid_numeric_value"}
+
+        for k in ("name", "ui_lang", "primary_lang", "lane1_lang", "lane2_lang"):
+            v = prof_meta.get(k)
+            if v is not None and not isinstance(v, str):
+                return {"ok": False, "reason": "invalid_profile_meta"}
+        if prof_meta.get("shared_vocab") is not None and not isinstance(prof_meta.get("shared_vocab"), (bool, int)):
+            return {"ok": False, "reason": "invalid_profile_meta"}
+        for pt in src_pts:
+            for k in ("playthrough_id", "name", "created_at"):
+                v = pt.get(k)
+                if v is not None and not isinstance(v, str):
+                    return {"ok": False, "reason": "invalid_hierarchy_meta"}
+            if pt.get("is_active") is not None and not isinstance(pt.get("is_active"), (bool, int)):
+                return {"ok": False, "reason": "invalid_hierarchy_meta"}
+        for s in src_sessions:
+            for k in ("session_id", "playthrough_id", "started_at", "ended_at"):
+                v = s.get(k)
+                if v is not None and not isinstance(v, str):
+                    return {"ok": False, "reason": "invalid_hierarchy_meta"}
+        for ov in overrides_in:
+            for k in ("override_type", "target_key", "playthrough_id", "created_at"):
+                v = ov.get(k)
+                if v is not None and not isinstance(v, str):
+                    return {"ok": False, "reason": "invalid_group_overrides"}
+            if ov.get("payload") is not None and not isinstance(ov.get("payload"), dict):
+                return {"ok": False, "reason": "invalid_group_overrides"}
+
+        _ev_str_keys = (
+            "event_uid", "playthrough_id", "session_id", "world_datetime", "game_time",
+            "voice_path", "text_key", "role", "source_kind", "grouping_confidence",
+            "scene_group", "speaker_ru", "speaker_en", "speaker_cs", "speaker_pl",
+            "speaker_address_ephemeral", "raw", "raw_line", "interaction_type",
+            "speaker_id", "speaker_confidence", "speaker_origin", "dialogue_session_id",
+            "choice_node_id", "linked_event_uid",
+        )
+        for ev in events:
+            if ev.get("translations") is not None and not isinstance(ev.get("translations"), dict):
+                return {"ok": False, "reason": "invalid_record_field"}
+            for str_k in _ev_str_keys:
+                v = ev.get(str_k)
+                if v is not None and not isinstance(v, str):
+                    return {"ok": False, "reason": "invalid_record_field"}
+        _card_str_keys = (
+            "card_id", "event_uid", "text_key", "voice_path", "selected_text",
+            "source_lang", "user_translation", "note", "status", "created_at", "updated_at",
+        )
+        for card in vocab:
+            if card.get("translations") is not None and not isinstance(card.get("translations"), dict):
+                return {"ok": False, "reason": "invalid_record_field"}
+            for str_k in _card_str_keys:
+                v = card.get(str_k)
+                if v is not None and not isinstance(v, str):
+                    return {"ok": False, "reason": "invalid_record_field"}
 
         if mode in ("merge", "replace"):
             if not target_profile_id:
                 return {"ok": False, "reason": "target_profile_id_required"}
+            with self._connect() as conn:
+                exists = conn.execute(
+                    "SELECT 1 FROM profiles WHERE profile_id=?", (str(target_profile_id),)
+                ).fetchone()
+            if not exists:
+                return {"ok": False, "reason": "target_profile_not_found"}
             bak = self.backup_dir / f"pre_import_{target_profile_id}_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}.kcdlj"
             self.export_profile_kcdlj(target_profile_id, bak)
 
@@ -1269,7 +1668,7 @@ class JournalDatabase:
             )
 
             uid_map: dict[str, str] = {}
-            for ev in events:
+            for ev, ev_seq in zip(events, parsed_ev_seqs):
                 old_uid = str(ev.get("event_uid") or "")
                 if old_uid and old_uid in existing_profile_uids:
                     uid_map[old_uid] = old_uid
@@ -1283,11 +1682,24 @@ class JournalDatabase:
                 dest_ptid_ev = pt_map.get(str(ev.get("playthrough_id") or ""), fallback_ptid)
                 dest_sid_ev = sess_map.get(str(ev.get("session_id") or ""), fallback_sid)
                 max_seq += 1
-                seq_val = int(ev.get("sequence_in_profile") or 0) if mode != "merge" else max_seq
+                seq_val = ev_seq if mode != "merge" else max_seq
                 if seq_val <= 0:
                     seq_val = max_seq
                 else:
                     max_seq = max(max_seq, seq_val)
+
+                raw_opts = ev.get("choice_options")
+                if not isinstance(raw_opts, list):
+                    raw_opts_json = ev.get("choice_options_json")
+                    if isinstance(raw_opts_json, str) and raw_opts_json.strip():
+                        try:
+                            parsed_opts = json.loads(raw_opts_json)
+                            raw_opts = parsed_opts if isinstance(parsed_opts, list) else []
+                        except ValueError:
+                            raw_opts = []
+                    else:
+                        raw_opts = []
+                safe_opts = [o for o in raw_opts if isinstance(o, (dict, str))]
 
                 conn.execute(
                     """INSERT INTO events(
@@ -1296,8 +1708,8 @@ class JournalDatabase:
                         grouping_confidence, scene_group, speaker_ru, speaker_en, speaker_cs,
                         speaker_pl, speaker_address_ephemeral, translations_json, raw_line,
                         interaction_type, speaker_id, speaker_confidence, speaker_origin,
-                        dialogue_session_id, choice_node_id, linked_event_uid
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        dialogue_session_id, choice_node_id, linked_event_uid, choice_options_json
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         new_uid,
                         dest_pid,
@@ -1326,6 +1738,7 @@ class JournalDatabase:
                         str(ev.get("dialogue_session_id") or ""),
                         str(ev.get("choice_node_id") or ""),
                         uid_map.get(str(ev.get("linked_event_uid") or ""), str(ev.get("linked_event_uid") or "")),
+                        json.dumps(safe_opts, ensure_ascii=False),
                     ),
                 )
                 imported_events += 1
@@ -1362,7 +1775,7 @@ class JournalDatabase:
                     (oid, dest_pid, dest_ptid_ov, otype, tkey, json.dumps(pl, ensure_ascii=False), str(ov.get("created_at") or now)),
                 )
 
-            for card in vocab:
+            for card, (card_seq, card_ab_start, card_ab_end) in zip(vocab, parsed_vocab_nums):
                 raw_cid = str(card.get("card_id") or "")
                 cid = raw_cid if (raw_cid and raw_cid not in existing_cids) else f"card_{uuid.uuid4().hex[:12]}"
                 existing_cids.add(cid)
@@ -1370,22 +1783,23 @@ class JournalDatabase:
                 conn.execute(
                     """INSERT INTO vocabulary(
                         card_id, profile_id, event_uid, sequence_in_profile, text_key,
-                        selected_text, source_lang, user_translation, note, status,
+                        voice_path, selected_text, source_lang, user_translation, note, status,
                         ab_start_s, ab_end_s, translations_json, created_at, updated_at
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         cid,
                         dest_pid,
                         mapped_uid,
-                        int(card.get("sequence_in_profile") or 0),
+                        card_seq,
                         str(card.get("text_key") or ""),
+                        _normalize_rel_voice_path(card.get("voice_path")),
                         str(card.get("selected_text") or ""),
                         str(card.get("source_lang") or "cs"),
                         str(card.get("user_translation") or ""),
                         str(card.get("note") or ""),
                         str(card.get("status") or "learning"),
-                        float(card.get("ab_start_s") or 0.0),
-                        float(card.get("ab_end_s") or 0.0),
+                        card_ab_start,
+                        card_ab_end,
                         json.dumps(card.get("translations") or {}, ensure_ascii=False),
                         str(card.get("created_at") or now),
                         str(card.get("updated_at") or now),
@@ -1401,12 +1815,17 @@ class JournalDatabase:
                 )
                 self._bump_history_generation(conn)
 
-        # Resolve audio availability on target PC without requiring game process
-        detected_game = locate_kcd2_game_dir(game_dir)
-        voice_available = []
-        if detected_game is not None:
-            st = get_voice_pack_status(detected_game)
-            voice_available = [k for k, v in st.items() if v.get("installed")]
+        # Resolve audio availability on target PC without requiring game process or failing committed import
+        detected_game: Path | None = None
+        voice_available: list[str] = []
+        try:
+            detected_game = locate_kcd2_game_dir(game_dir)
+            if detected_game is not None:
+                st = get_voice_pack_status(detected_game)
+                voice_available = [k for k, v in st.items() if v.get("installed")]
+        except (ValueError, OSError):
+            detected_game = None
+            voice_available = []
 
         return {
             "ok": True,
@@ -1426,7 +1845,12 @@ def load_capture_settings(data_dir: Path | None = None) -> dict:
     cfg_path = base / "capture_settings.json"
     defaults = {
         "record_ambient": False,
-        "dedup_ambient": True,
+        "subtitle_fallback_enabled": False,
+        "audio_preload_on_start": False,
+        "audio_pak_index_cache": False,
+        "ui_mode": "desktop_overlay",
+        "ui_locale": "auto",
+        "game_dir": "",
         "list_font_size": 14,
         "conv_newest_first": False,
         "conv_follow_mode": "scroll_top_keep",
@@ -1437,8 +1861,18 @@ def load_capture_settings(data_dir: Path | None = None) -> dict:
             raw = json.loads(cfg_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 defaults["record_ambient"] = bool(raw.get("record_ambient", False))
-                defaults["dedup_ambient"] = bool(raw.get("dedup_ambient", True))
+                defaults["subtitle_fallback_enabled"] = bool(raw.get("subtitle_fallback_enabled", False))
+                defaults["audio_preload_on_start"] = bool(raw.get("audio_preload_on_start", False))
+                defaults["audio_pak_index_cache"] = bool(raw.get("audio_pak_index_cache", False))
+                # Deprecated no-op: preserve only if explicitly present in legacy config.
+                if "dedup_ambient" in raw:
+                    defaults["dedup_ambient"] = bool(raw["dedup_ambient"])
                 defaults["conv_newest_first"] = bool(raw.get("conv_newest_first", False))
+                um = str(raw.get("ui_mode") or "desktop_overlay").strip().lower()
+                if um in ("classic_scaleform", "desktop_overlay"):
+                    defaults["ui_mode"] = um
+                defaults["ui_locale"] = str(raw.get("ui_locale") or "auto").strip().lower() or "auto"
+                defaults["game_dir"] = str(raw.get("game_dir") or "").strip()
                 fm = str(raw.get("conv_follow_mode") or "scroll_top_keep")
                 if fm in ("follow_new", "lock_current", "scroll_top_keep"):
                     defaults["conv_follow_mode"] = fm
@@ -1460,22 +1894,151 @@ def save_capture_settings(settings: dict, data_dir: Path | None = None) -> dict:
         fs = dict(merged.get("field_styles") or {})
         fs.update(settings["field_styles"])
         merged["field_styles"] = fs
-    for k in ("record_ambient", "dedup_ambient", "list_font_size", "conv_newest_first", "conv_follow_mode"):
+    for k in (
+        "record_ambient",
+        "subtitle_fallback_enabled",
+        "audio_preload_on_start",
+        "audio_pak_index_cache",
+        "dedup_ambient",
+        "list_font_size",
+        "conv_newest_first",
+        "conv_follow_mode",
+        "ui_mode",
+        "ui_locale",
+        "game_dir",
+    ):
         if k in settings:
             merged[k] = settings[k]
+    um = str(merged.get("ui_mode") or "desktop_overlay").strip().lower()
+    if um not in ("classic_scaleform", "desktop_overlay"):
+        um = "desktop_overlay"
     fm = str(merged.get("conv_follow_mode") or "scroll_top_keep")
     if fm not in ("follow_new", "lock_current", "scroll_top_keep"):
         fm = "scroll_top_keep"
     clean = {
         "record_ambient": bool(merged.get("record_ambient", False)),
-        "dedup_ambient": bool(merged.get("dedup_ambient", True)),
+        "subtitle_fallback_enabled": bool(merged.get("subtitle_fallback_enabled", False)),
+        "audio_preload_on_start": bool(merged.get("audio_preload_on_start", False)),
+        "audio_pak_index_cache": bool(merged.get("audio_pak_index_cache", False)),
+        "ui_mode": um,
+        "ui_locale": str(merged.get("ui_locale") or "auto").strip().lower() or "auto",
+        "game_dir": str(merged.get("game_dir") or "").strip(),
         "conv_newest_first": bool(merged.get("conv_newest_first", False)),
         "conv_follow_mode": fm,
         "list_font_size": max(12, min(26, int(merged.get("list_font_size") or 14))),
         "field_styles": merged.get("field_styles") if isinstance(merged.get("field_styles"), dict) else {},
     }
+    if "dedup_ambient" in merged:
+        clean["dedup_ambient"] = bool(merged["dedup_ambient"])
     cfg_path = base / "capture_settings.json"
     tmp = cfg_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, cfg_path)
     return clean
+
+
+def seed_synthetic_demo(db: JournalDatabase) -> dict:
+    """Explicit opt-in demonstration mode with purely synthetic lines (never run automatically)."""
+    ctx = db.get_active_context()
+    pid = ctx["profile_id"]
+    ptid = ctx["playthrough_id"]
+    sid = ctx["session_id"]
+    samples = [
+        {
+            "event_uid": f"demo_syn_1_{uuid.uuid4().hex[:6]}",
+            "world_datetime": time.strftime("%d.%m.%Y %H:%M:%S"),
+            "game_time": "Демо",
+            "voice_path": "",
+            "text_key": "demo_synthetic_greeting_npc",
+            "role": "npc",
+            "source_kind": "conversation",
+            "interaction_type": "dialogue_speech",
+            "grouping_confidence": "inferred",
+            "scene_group": "demo_tavern",
+            "speaker_id": "npc:demo_innkeeper",
+            "speaker_ru": "Корчмарь (Демо)",
+            "speaker_en": "Innkeeper (Demo)",
+            "speaker_cs": "Hospodský (Demo)",
+            "speaker_pl": "Karczmarz (Demo)",
+            "translations": {
+                "Russian": ["Добро пожаловать в демо-журнал! Новые реплики появятся автоматически во время игры."],
+                "Czech": ["Vítejte v ukázkovém deníku! Nové věty se uloží automaticky při hraní."],
+                "English": ["Welcome to the demo journal! New lines will appear automatically as you play."],
+            },
+        },
+        {
+            "event_uid": f"demo_syn_2_{uuid.uuid4().hex[:6]}",
+            "world_datetime": time.strftime("%d.%m.%Y %H:%M:%S"),
+            "game_time": "Демо",
+            "voice_path": "",
+            "text_key": "demo_synthetic_reply_hero",
+            "role": "protagonist",
+            "source_kind": "conversation",
+            "interaction_type": "dialogue_speech",
+            "grouping_confidence": "inferred",
+            "scene_group": "demo_tavern",
+            "speaker_id": "hero:henry",
+            "speaker_ru": "Генри (Демо)",
+            "speaker_en": "Henry (Demo)",
+            "speaker_cs": "Jindřich (Demo)",
+            "speaker_pl": "Henryk (Demo)",
+            "translations": {
+                "Russian": ["Спасибо, я просто проверяю интерфейс обучения."],
+                "Czech": ["Děkuji, jen si zkouším rozhraní pro studium jazyků."],
+                "English": ["Thank you, I am just trying out the language study interface."],
+            },
+        },
+    ]
+    inserted = 0
+    for ev in samples:
+        res = db.append_event(ev, profile_id=pid, playthrough_id=ptid, session_id=sid)
+        if res.get("inserted"):
+            inserted += 1
+    return {"ok": True, "events": inserted, "profile_id": pid}
+
+
+def backup_user_database(db_path: Path | None = None, dest_path: Path | None = None) -> dict:
+    """Safely back up user SQLite DB (WAL-safe) via sqlite3.Connection.backup() and verify integrity."""
+    src_path = Path(db_path) if db_path is not None else (get_default_data_dir() / "journal.db")
+    if not src_path.is_file():
+        raise FileNotFoundError(f"User database not found: {src_path}")
+    if dest_path is None:
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        dest_path = src_path.parent / "backups" / f"journal_backup_{stamp}.db"
+    dest_path = Path(dest_path)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_path.with_name(f"{dest_path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        src_conn = sqlite3.connect(str(src_path), timeout=10.0)
+        try:
+            dst_conn = sqlite3.connect(str(tmp_path), timeout=10.0)
+            try:
+                src_conn.backup(dst_conn)
+                dst_conn.commit()
+            finally:
+                dst_conn.close()
+        finally:
+            src_conn.close()
+        os.replace(tmp_path, dest_path)
+
+        verify_conn = sqlite3.connect(str(dest_path), timeout=5.0)
+        try:
+            integrity = verify_conn.execute("PRAGMA integrity_check").fetchone()[0]
+            if integrity != "ok":
+                raise sqlite3.DatabaseError(f"Backup integrity_check failed: {integrity}")
+            prof_cnt = int(verify_conn.execute("SELECT COUNT(*) FROM profiles").fetchone()[0])
+            ev_cnt = int(verify_conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
+        finally:
+            verify_conn.close()
+        return {
+            "backup_path": str(dest_path),
+            "integrity": integrity,
+            "profiles": prof_cnt,
+            "events": ev_cnt,
+        }
+    finally:
+        if tmp_path.is_file():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass

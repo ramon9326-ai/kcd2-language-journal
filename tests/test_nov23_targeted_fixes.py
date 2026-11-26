@@ -71,6 +71,14 @@ class DesktopPreferencesTests(unittest.TestCase):
             save_capture_settings({"conv_newest_first":False},base)
             self.assertFalse(load_capture_settings(base)["conv_newest_first"])
 
+    def test_deprecated_dedup_ambient_not_written_by_default(self):
+        with tempfile.TemporaryDirectory() as t:
+            base=Path(t)
+            cfg=load_capture_settings(base)
+            self.assertNotIn("dedup_ambient",cfg)
+            saved=save_capture_settings({"record_ambient":True},base)
+            self.assertNotIn("dedup_ambient",saved)
+
 
 if __name__=="__main__":
     unittest.main()

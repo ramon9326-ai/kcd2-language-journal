@@ -13,21 +13,35 @@ Guarantees:
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 GAME_DEFAULT = Path(r"D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2")
 SFW_LOG_DEFAULT = GAME_DEFAULT / "Bin" / "Win64MasterMasterSteamPGO" / "KCD2_SoundFramework.log"
 SEED_ENRICHED = ROOT / "logs" / "capture_first_enriched.jsonl"
-STORAGE_DIR = ROOT / "storage"
+
+
+def get_runtime_storage_dir() -> Path:
+    env_dir = os.environ.get("KCDLJ_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    if getattr(sys, "frozen", False):
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local_app) / "KCD2LanguageJournal"
+    return ROOT / "storage"
+
+
+STORAGE_DIR = get_runtime_storage_dir()
 HISTORY_PATH = STORAGE_DIR / "journal_history.jsonl"
 VOCAB_PATH = STORAGE_DIR / "vocabulary.json"
 EXPORT_DIR = STORAGE_DIR / "exports"
@@ -82,34 +96,57 @@ VOICE_LANG_FOLDERS = {
 
 def find_steam_content_root(game_dir: Path = GAME_DEFAULT) -> Path:
     """Locate Steam's steamapps/content/app_1771300 directory."""
-    acf_path = Path(game_dir).resolve().parents[1] / "appmanifest_1771300.acf"
-    if acf_path.is_file():
-        try:
+    try:
+        acf_path = Path(game_dir).resolve().parents[1] / "appmanifest_1771300.acf"
+        if acf_path.is_file():
             txt = acf_path.read_text(encoding="utf-8", errors="replace")
             m = re.search(r'"LauncherPath"\s+"([^"]+)"', txt)
             if m:
                 steam_exe = Path(m.group(1).replace("\\\\", "\\"))
                 return steam_exe.parent / "steamapps" / "content" / "app_1771300"
-        except OSError:
-            pass
+    except (OSError, IndexError):
+        pass
+    try:
+        from steam_launch import find_steam_path
+        sp = find_steam_path()
+        if sp is not None:
+            return sp / "steamapps" / "content" / "app_1771300"
+    except Exception:
+        pass
     return Path(r"C:\Program Files (x86)\Steam\steamapps\content\app_1771300")
+
+
+def _sorted_attribute_xmls(profiles_dir: Path) -> list[Path]:
+    """Return profile attributes.xml paths ordered newest-modified first."""
+    seen: set[Path] = set()
+    paths: list[Path] = []
+    for cand in [profiles_dir / "default" / "attributes.xml", *sorted(profiles_dir.glob("*/attributes.xml"))]:
+        try:
+            key = cand.resolve()
+        except OSError:
+            key = cand
+        if key not in seen and cand.is_file():
+            seen.add(key)
+            paths.append(cand)
+
+    def _sort_key(p: Path) -> tuple[float, int]:
+        try:
+            mt = p.stat().st_mtime
+        except OSError:
+            mt = 0.0
+        return (mt, 1 if p.parent.name.lower() == "default" else 0)
+
+    return sorted(paths, key=_sort_key, reverse=True)
 
 
 def get_active_game_voice_lang(game_dir: Path = GAME_DEFAULT) -> str:
     """Read active in-game voice language (g_languageAudio in attributes.xml) or Steam appmanifest."""
     reverse_map = {v: k for k, v in VOICE_LANG_FOLDERS.items()}
-    try:
-        is_default_game = Path(game_dir).resolve() == GAME_DEFAULT.resolve()
-    except OSError:
-        is_default_game = False
-    if is_default_game:
+    is_real_game_dir = (Path(game_dir) / "Bin" / "Win64MasterMasterSteamPGO" / "KingdomCome.exe").is_file()
+    if is_real_game_dir:
         profiles_dir = Path.home() / "Saved Games" / "kingdomcome2" / "profiles"
         if profiles_dir.is_dir():
-            candidates = [profiles_dir / "default" / "attributes.xml"]
-            candidates.extend(sorted(profiles_dir.glob("*/attributes.xml")))
-            for attr_path in candidates:
-                if not attr_path.is_file():
-                    continue
+            for attr_path in _sorted_attribute_xmls(profiles_dir):
                 try:
                     xml_txt = attr_path.read_text(encoding="utf-8", errors="replace")
                     m = re.search(r'name="g_languageAudio"\s+value="([a-zA-Z]+)"', xml_txt)
@@ -119,17 +156,64 @@ def get_active_game_voice_lang(game_dir: Path = GAME_DEFAULT) -> str:
                             return reverse_map[raw_audio]
                 except OSError:
                     pass
-    acf_path = Path(game_dir).resolve().parents[1] / "appmanifest_1771300.acf"
-    if acf_path.is_file():
-        try:
+    try:
+        acf_path = Path(game_dir).resolve().parents[1] / "appmanifest_1771300.acf"
+        if acf_path.is_file():
             txt = acf_path.read_text(encoding="utf-8", errors="replace")
             m = re.search(r'"language"\s+"([a-zA-Z]+)"', txt)
             if m:
                 raw_lang = m.group(1).strip().lower()
                 if raw_lang in reverse_map:
                     return reverse_map[raw_lang]
+    except (OSError, IndexError):
+        pass
+    return "en"
+
+
+def get_active_game_text_lang(game_dir: Path = GAME_DEFAULT) -> str:
+    """Detect active KCD2 interface/text language from attributes.xml, Steam appmanifest, or user.cfg."""
+    name_to_code = {row[2].strip().lower(): row[0] for row in ALL_16_LANGS}
+    name_to_code.update({
+        "schinese": "zhs",
+        "tchinese": "zht",
+        "chinese": "zhs",
+        "latam": "es",
+        "brazilian": "pt",
+    })
+    profiles_dir = Path.home() / "Saved Games" / "kingdomcome2" / "profiles"
+    if profiles_dir.is_dir():
+        for attr_path in _sorted_attribute_xmls(profiles_dir):
+            try:
+                xml_txt = attr_path.read_text(encoding="utf-8", errors="replace")
+                m = re.search(r'name="g_language"\s+value="([a-zA-Z_-]+)"', xml_txt)
+                if m:
+                    code = name_to_code.get(m.group(1).strip().lower())
+                    if code:
+                        return code
+            except OSError:
+                pass
+    user_cfg = Path(game_dir) / "user.cfg"
+    if user_cfg.is_file():
+        try:
+            cfg_txt = user_cfg.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"^\s*g_language\s*=\s*([a-zA-Z_-]+)", cfg_txt, flags=re.M)
+            if m:
+                code = name_to_code.get(m.group(1).strip().lower())
+                if code:
+                    return code
         except OSError:
             pass
+    try:
+        acf_path = Path(game_dir).resolve().parents[1] / "appmanifest_1771300.acf"
+        if acf_path.is_file():
+            txt = acf_path.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r'"language"\s+"([a-zA-Z_-]+)"', txt)
+            if m:
+                code = name_to_code.get(m.group(1).strip().lower())
+                if code:
+                    return code
+    except (OSError, IndexError):
+        pass
     return "en"
 
 
@@ -139,9 +223,10 @@ VOICE_OPS_LOG = STORAGE_DIR / "voice_ops.jsonl"
 def _log_voice_op(record: dict) -> None:
     """Append a machine-readable voice operation audit entry to storage/voice_ops.jsonl."""
     try:
-        VOICE_OPS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        log_path = get_runtime_storage_dir() / "voice_ops.jsonl"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
         entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), **record}
-        with VOICE_OPS_LOG.open("a", encoding="utf-8") as fh:
+        with log_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         pass
@@ -488,11 +573,11 @@ APP_AUDIO_CACHE_DIR = STORAGE_DIR / "audio_cache"
 
 
 def clear_app_audio_cache(
-    cache_dir: Path = APP_AUDIO_CACHE_DIR,
+    cache_dir: Path | None = None,
     dry_run: bool = False,
 ) -> dict:
     """Clear ONLY Language Journal's own temporary audio cache; never touches game PAKs or Steam depots."""
-    cdir = Path(cache_dir)
+    cdir = Path(cache_dir) if cache_dir is not None else (get_runtime_storage_dir() / "audio_cache")
     if not cdir.is_dir():
         return {"ok": True, "dry_run": dry_run, "removed_files": 0, "freed_bytes": 0, "path": str(cdir)}
     files = [p for p in cdir.rglob("*") if p.is_file()]
@@ -706,9 +791,15 @@ SPEAKER_PATTERNS: tuple[tuple[tuple[str, ...], str, tuple[str, str, str, str], s
     (("bergow",), "npc", ("Отто фон Бергов (NPC)", "Otto von Bergow (NPC)", "Ota z Bergova (NPC)", "Otto von Bergow (NPC)"), "conversation"),
     (("rosa",), "npc", ("Роза (NPC)", "Rosa (NPC)", "Rosa (NPC)", "Rosa (NPC)"), "conversation"),
     (("kubyen", "kubijen"), "npc", ("Кубьенка (NPC)", "Kubyenka (NPC)", "Kuběnka (NPC)", "Kubienka (NPC)"), "conversation"),
+    (("menhart", "menh"), "npc", ("Менхард из Франкфурта (NPC)", "Menhard von Frankfurt (NPC)", "Menhart z Frankfurtu (NPC)", "Menhard z Frankfurtu (NPC)"), "conversation"),
+    (("hlas", "hlasatel"), "ambient", ("Глашатай (NPC)", "Town crier (NPC)", "Hlasatel (NPC)", "Herold (NPC)"), "ambient_npc"),
+    (("sousedsky",), "ambient", ("Сосед (NPC)", "Neighbour (NPC)", "Soused (NPC)", "Sąsiad (NPC)"), "ambient_npc"),
+    (("uctivy",), "ambient", ("Горожанин (NPC)", "Townsman (NPC)", "Měšťan (NPC)", "Mieszczanin (NPC)"), "ambient_npc"),
+    (("pozdrav",), "ambient", ("Прохожий (NPC)", "Passerby (NPC)", "Kolemjdoucí (NPC)", "Przechzień (NPC)"), "ambient_npc"),
     (("kost",), "ambient", ("Игрок в кости (NPC)", "Dice Player (NPC)", "Hráč v kostky (NPC)", "Gracz w kości (NPC)"), "quick_interaction"),
     (("straz", "guard"), "npc", ("Стражник (NPC)", "Guard (NPC)", "Strážný (NPC)", "Strażnik (NPC)"), "conversation"),
     (("vorech", "mutt"), "npc", ("Барбос (Собака)", "Mutt (Dog)", "Vořech (Pes)", "Orzech (Pies)"), "quick_interaction"),
+    (("pra",), "ambient", ("Узник у столба (NPC)", "Pillory Prisoner (NPC)", "Vězeň u pranýře (NPC)", "Więzień przy pręgierzu (NPC)"), "ambient_npc"),
 )
 
 
@@ -742,18 +833,32 @@ def classify_speech_event(
         }
 
     parts = [p for p in vp.replace("\\", "/").split("/") if p]
-    scene_group = parts[3] if len(parts) >= 4 else (parts[2] if len(parts) >= 3 else "world")
+    # Last segment is the audio filename; use folder level (parts[3] if >=5, else parts[2] if >=4)
+    scene_group = parts[3] if len(parts) >= 5 else (parts[2] if len(parts) >= 4 else "world")
     actor_prefix = _extract_voice_actor_prefix(vp, tk)
     spk_tokens = _key_speaker_tokens(tk)
 
-    is_rozh_dialogue = "_rozh_" in vpl or "_rozh_" in tkl or tkl.startswith("rozh_")
+    is_herald = tkl.startswith(("hlas_", "menh_menhart_z_")) or "hlasatel" in vpl or "pozdravy_a_rozlouceni_mezi_npc" in vpl
+    is_pillory_bark = tkl.startswith("ph_k_")
+    is_dialogue_greeting = (
+        "pozdravy_na_zacatku_dialogu" in vpl
+        or "greeting_npc" in vpl
+        or tkl.startswith(("gree_", "pozd_henry_"))
+    )
+    is_rozh_dialogue = (not is_herald) and (not is_pillory_bark) and (
+        "_rozh_" in vpl
+        or "_rozh_" in tkl
+        or tkl.startswith(("rozh_", "jimb_", "ph_j_"))
+        or "/pranyr/" in vpl
+        or is_dialogue_greeting
+    )
     is_dog_command = "/dog/" in vpl and ("ovla_" in tkl or "vorech" in tkl)
     is_quick_ctx = (
         is_dog_command
-        or tkl.startswith(("ovla_", "kost_"))
+        or tkl.startswith(("ovla_", "kost_", "merc_", "rozl_obchodnic", "jimb_", "pozd_jimbo_"))
         or any(tok in vpl for tok in ("minihry", "reakce_na_stav_hrace", "/haggle", "/repair", "/bath"))
     )
-    is_open_world = (not is_rozh_dialogue) and any(
+    is_open_world = is_herald or is_pillory_bark or (not is_rozh_dialogue) and any(
         tok in vpl
         for tok in (
             "open_world", "ambient", "bark", "crime", "combat",
@@ -778,7 +883,7 @@ def classify_speech_event(
         if is_quick_ctx:
             src_kind = "quick_interaction"
             itype = "quick_interaction"
-        elif "open_world" in vpl or "self" in vpl or "monolog" in vpl or "boj_a_zraneni" in vpl:
+        elif "open_world" in vpl or "self" in vpl or "monolog" in vpl or "boj_a_zraneni" in vpl or "lore_dialog" in vpl:
             src_kind = "hero_self"
             itype = "hero_monologue"
         else:
@@ -809,6 +914,9 @@ def classify_speech_event(
             if is_quick_ctx or default_kind == "quick_interaction":
                 src_kind = "quick_interaction"
                 itype = "quick_interaction"
+            elif is_dialogue_greeting and default_kind == "ambient_npc":
+                src_kind = "conversation"
+                itype = "dialogue_speech"
             elif is_open_world and default_kind == "conversation":
                 src_kind = "ambient_npc"
                 itype = "ambient_speech"
@@ -816,7 +924,7 @@ def classify_speech_event(
                 src_kind = default_kind
                 itype = "dialogue_speech" if src_kind == "conversation" else "ambient_speech"
             return {
-                "role": role,
+                "role": "npc" if (is_dialogue_greeting and role == "ambient") else role,
                 "source_kind": src_kind,
                 "interaction_type": itype,
                 "speaker_id": f"npc:{needles[0]}",
@@ -858,6 +966,48 @@ def classify_speech_event(
     if is_open_world:
         src_kind = "ambient_npc"
         tag = f" #{speaker_address[-4:].upper()}" if speaker_address and len(speaker_address) >= 4 else ""
+        comb_lower = f"{vp} {tk}".lower()
+        female_actors = {"sphe", "jand"}
+        male_actors = {"aals", "aric", "bmcf", "ccla", "dbro", "dcol", "dzap", "gand", "ggud", "jbea", "jcom", "jpres", "lcar", "mbis", "pdea", "rris", "sbar"}
+        # Role/profession tokens matching Russian KCD2 localization (text_ui_soul.xml)
+        role_tokens = (
+            ("kucharka", ("Кухарка", "Cook", "Kuchařka", "Kucharka")),
+            ("hospodska", ("Корчемница", "Innkeeper", "Hospodská", "Karczmarka")),
+            ("hospodsky", ("Корчмарь", "Innkeeper", "Hospodský", "Karczmarz")),
+            ("obchodnik", ("Торговец", "Merchant", "Obchodník", "Kupiec")),
+            ("vyvolavan", ("Зазывала", "Crier", "Vyvolávač", "Wywoływacz")),
+            ("hlasatel", ("Глашатай", "Herald", "Hlasatel", "Herold")),
+            ("strazny", ("Стражник", "Guard", "Strážný", "Strażnik")),
+            ("rychtar", ("Рихтарж", "Bailiff", "Rychtář", "Wójt")),
+            ("kovar", ("Кузнец", "Blacksmith", "Kovář", "Kowal")),
+            ("mlynarka", ("Мельничиха", "Miller", "Mlynářka", "Młynarka")),
+            ("mlynar", ("Мельник", "Miller", "Mlynář", "Młynarz")),
+            ("lazebnice", ("Банщица", "Bathmaid", "Lazebnice", "Łaziebna")),
+            ("pekar", ("Пекарь", "Baker", "Pekař", "Piekarz")),
+            ("zakaznik", ("Посетитель", "Customer", "Zákazník", "Klient")),
+            ("sedlak", ("Крестьянин", "Peasant", "Sedlák", "Chłop")),
+            ("selka", ("Крестьянка", "Peasant", "Selka", "Chłopka")),
+            ("mnich", ("Монах", "Monk", "Mnich", "Mnich")),
+            ("knez", ("Священник", "Priest", "Kněz", "Ksiądz")),
+        )
+        matched_role = None
+        for tok, labels in role_tokens:
+            if f"_{tok}" in comb_lower or f"{tok}_" in comb_lower:
+                matched_role = labels
+                break
+        if matched_role:
+            ru_town, en_town, cs_town, pl_town = matched_role
+        else:
+            is_female = (actor_prefix in female_actors) or any(
+                ft in comb_lower for ft in ("_zena", "zena_", "_baba", "_devka", "_divka", "_holka", "_pani")
+            )
+            is_male = (not is_female) and (
+                (actor_prefix in male_actors) or any(mt in comb_lower for mt in ("_muz", "muz_"))
+            )
+            ru_town = "Горожанка" if is_female else ("Горожанин" if is_male else "Житель")
+            en_town = "Townswoman" if is_female else ("Townsman" if is_male else "Resident")
+            cs_town = "Měšťanka" if is_female else ("Měšťan" if is_male else "Obyvatel")
+            pl_town = "Mieszczka" if is_female else ("Mieszczanin" if is_male else "Mieszkaniec")
         return {
             "role": "ambient",
             "source_kind": src_kind,
@@ -869,10 +1019,10 @@ def classify_speech_event(
             "speaker_unresolved": True,
             "grouping_confidence": "inferred",
             "scene_group": scene_group,
-            "speaker_ru": f"Мир / NPC{tag} (Фон)",
-            "speaker_en": f"World / NPC{tag} (Ambient)",
-            "speaker_cs": f"Svět / NPC{tag} (Okolí)",
-            "speaker_pl": f"Świat / NPC{tag} (Tło)",
+            "speaker_ru": f"{ru_town}{tag} (Фон)",
+            "speaker_en": f"{en_town}{tag} (Ambient)",
+            "speaker_cs": f"{cs_town}{tag} (Okolí)",
+            "speaker_pl": f"{pl_town}{tag} (Tło)",
         }
 
     # 4. Conversation fallback: extract speaker token or ephemeral address suffix
@@ -948,45 +1098,58 @@ class JournalStore:
 
     def __init__(
         self,
-        history_path: Path = HISTORY_PATH,
-        vocab_path: Path = VOCAB_PATH,
-        seed_path: Path = SEED_ENRICHED,
-        game_dir: Path = GAME_DEFAULT,
+        history_path: Path | None = None,
+        vocab_path: Path | None = None,
+        seed_path: Path | None = None,
+        game_dir: Path | None = None,
+        *,
+        seed_default_vocab: bool = False,
     ) -> None:
-        self.history_path = history_path
-        self.vocab_path = vocab_path
-        self.seed_path = seed_path
-        self.game_dir = game_dir
+        runtime_dir = get_runtime_storage_dir()
+        self.history_path = Path(history_path) if history_path is not None else (runtime_dir / "journal_history.jsonl")
+        self.vocab_path = Path(vocab_path) if vocab_path is not None else (runtime_dir / "vocabulary.json")
+        self.seed_path = Path(seed_path) if seed_path is not None else None
+        self.game_dir = Path(game_dir) if game_dir is not None else GAME_DEFAULT
+        self.seed_default_vocab = bool(seed_default_vocab)
         self.events: list[dict] = []
         self.by_seq: dict[int, dict] = {}
         self.vocabulary: dict[str, dict] = {}
-        self._seen_raw: set[str] = set()
+        self._seen_capture_uids: set[str] = set()
+        self._partial_history = False
         self._load_or_seed()
 
     def _load_or_seed(self) -> None:
-        if not self.history_path.is_file() and self.seed_path.is_file():
+        if not self.history_path.is_file() and self.seed_path is not None and self.seed_path.is_file():
             self.history_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.seed_path, self.history_path)
 
         if self.history_path.is_file():
-            for line in self.history_path.read_text(encoding="utf-8").splitlines():
+            data = self.history_path.read_bytes()
+            lines = data.splitlines()
+            for index, line in enumerate(lines):
                 if not line.strip():
                     continue
-                ev = json.loads(line)
+                try:
+                    ev = json.loads(line)
+                except (ValueError, UnicodeError):
+                    if index == len(lines) - 1 and not data.endswith(b"\n"):
+                        self._partial_history = True
+                        break
+                    raise
                 self._enrich_classification_in_place(ev)
                 self.events.append(ev)
                 seq = int(ev["sequence_in_log"])
                 self.by_seq[seq] = ev
-                if ev.get("raw"):
-                    self._seen_raw.add(ev["raw"])
+                if ev.get("event_uid"):
+                    self._seen_capture_uids.add(ev["event_uid"])
 
         if self.vocab_path.is_file():
             try:
                 self.vocabulary = json.loads(self.vocab_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 self.vocabulary = {}
-        if not self.vocabulary:
-            # Seed default vocabulary entries (#1 and #4)
+        if self.seed_default_vocab and not self.vocabulary:
+            # Explicit fixture-only vocabulary seeding (disabled by default for clean first run).
             for default_seq in (1, 4):
                 if default_seq in self.by_seq:
                     self.save_to_vocabulary(default_seq, status="learning", ab_start_s=0.0, ab_end_s=0.0)
@@ -1037,8 +1200,9 @@ class JournalStore:
         if not new_events:
             return
         bak = self.history_path.with_name(self.history_path.name + ".bak")
-        if not self.history_path.is_file() or not bak.is_file():
+        if self._partial_history or not self.history_path.is_file() or not bak.is_file():
             self.save_history()
+            self._partial_history = False
             return
         self.history_path.parent.mkdir(parents=True, exist_ok=True)
         chunk = "".join(json.dumps(ev, ensure_ascii=False) + "\n" for ev in new_events)
@@ -1058,11 +1222,11 @@ class JournalStore:
         if not added:
             return
         seqs = {int(e["sequence_in_log"]) for e in added if "sequence_in_log" in e}
-        raws = {str(e["raw"]) for e in added if e.get("raw")}
+        uids = {str(e["event_uid"]) for e in added if e.get("event_uid")}
         self.events = [e for e in self.events if int(e.get("sequence_in_log") or -1) not in seqs]
         for s in seqs:
             self.by_seq.pop(s, None)
-        self._seen_raw.difference_update(raws)
+        self._seen_capture_uids.difference_update(uids)
 
     def ingest_speaklog_lines(
         self,
@@ -1072,25 +1236,25 @@ class JournalStore:
         dedup_ambient: bool = False,
         existing_ambient_keys: set[str] | None = None,
         persist_history: bool = True,
+        target_langs: tuple[str, ...] | None = None,
+        capture_uids: list[str] | None = None,
     ) -> list[dict]:
         """Parse and append new SpeakLog lines, enriching translations and audio paths if game PAKs exist."""
         added_raw = []
-        seen_amb_keys = set(existing_ambient_keys or ())
-        if dedup_ambient and existing_ambient_keys is None:
-            seen_amb_keys = {
-                str(e.get("text_key") or "")
-                for e in self.events
-                if (e.get("role") == "ambient" or e.get("source_kind") == "ambient_npc") and e.get("text_key")
-            }
+        # Legacy arguments remain accepted. A localization key identifies
+        # a resource, so it must never suppress a captured utterance.
+        if capture_uids is not None and len(lines) != len(capture_uids):
+            raise ValueError("Each SpeakLog line needs one capture UID")
         next_seq = max(self.by_seq.keys(), default=0) + 1
-        for ln in lines:
+        batch_seen = set()
+        for index, ln in enumerate(lines):
             clean = ln.rstrip("\r\n")
-            if not clean or clean in self._seen_raw:
+            uid = capture_uids[index] if capture_uids is not None else None
+            if not clean or (uid is not None and (uid in self._seen_capture_uids or uid in batch_seen)):
                 continue
             m = SPEAKLOG_RE.search(clean)
             if not m:
                 continue
-            self._seen_raw.add(clean)
             prefix = clean[: m.start()].strip()
             ev = {
                 "sequence_in_log": next_seq,
@@ -1109,14 +1273,11 @@ class JournalStore:
             }
             self._enrich_classification_in_place(ev)
             is_amb = ev.get("role") == "ambient" or ev.get("source_kind") == "ambient_npc"
-            if is_amb:
-                if not record_ambient:
-                    continue
-                tkey = str(ev.get("text_key") or "")
-                if dedup_ambient and tkey:
-                    if tkey in seen_amb_keys:
-                        continue
-                    seen_amb_keys.add(tkey)
+            if is_amb and not record_ambient:
+                continue
+            if uid is not None:
+                ev["event_uid"] = uid
+                batch_seen.add(uid)
             added_raw.append(ev)
             next_seq += 1
 
@@ -1126,11 +1287,12 @@ class JournalStore:
         # Enrich with local PAKs if available
         loc = self.game_dir / "Localization"
         if loc.is_dir():
-            self._enrich_from_local_paks(added_raw, loc)
+            self._enrich_from_local_paks(added_raw, loc, target_langs=target_langs)
 
         for ev in added_raw:
             self.events.append(ev)
             self.by_seq[int(ev["sequence_in_log"])] = ev
+        self._seen_capture_uids.update(batch_seen)
 
         self._propagate_speakers_by_address(added_raw)
         if persist_history:
@@ -1151,6 +1313,17 @@ class JournalStore:
         cached = cls._XML_DIALOG_CACHE.get(ck)
         if cached is not None and cached[0] == sig:
             return cached[1]
+        cache_dir = get_runtime_storage_dir() / "xml_index_cache"
+        loc_tag = hashlib.sha1(str(loc).encode("utf-8")).hexdigest()[:10]
+        cache_file = cache_dir / f"{lang_xml}_{loc_tag}.json"
+        if cache_file.is_file():
+            try:
+                disk = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(disk, dict) and tuple(disk.get("sig") or ()) == sig and isinstance(disk.get("index"), dict):
+                    cls._XML_DIALOG_CACHE[ck] = (sig, disk["index"])
+                    return disk["index"]
+            except (OSError, ValueError, TypeError):
+                pass
         idx_map: dict[str, list[str]] = {}
         with zipfile.ZipFile(pak_p) as zf, zf.open("text_ui_dialog.xml") as src:
             for _, row in ET.iterparse(src, events=("end",)):
@@ -1161,6 +1334,14 @@ class JournalStore:
                         idx_map.setdefault(k, []).append("".join(cells[-1].itertext()))
                     row.clear()
         cls._XML_DIALOG_CACHE[ck] = (sig, idx_map)
+        if len(idx_map) > 1000:
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                tmp = cache_file.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"sig": list(sig), "index": idx_map}, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, cache_file)
+            except OSError:
+                pass
         return idx_map
 
     @classmethod
@@ -1184,11 +1365,23 @@ class JournalStore:
         cls._VOICE_PAK_CACHE[ck] = (sig, idx_map)
         return idx_map
 
-    def _enrich_from_local_paks(self, new_events: list[dict], loc: Path, include_voice_index: bool = False) -> None:
+    def _enrich_from_local_paks(
+        self,
+        new_events: list[dict],
+        loc: Path,
+        include_voice_index: bool = False,
+        target_langs: tuple[str, ...] | None = None,
+    ) -> None:
         keys = {e["text_key"] for e in new_events if e.get("text_key")}
+        hb_cb = getattr(self, "_heartbeat_cb", None)
         if keys:
-            for lang_xml in ("Russian", "Czech", "English", "Polish", "French", "German", "Japanese", "Spanish"):
+            langs = target_langs or ("Russian", "Czech", "English", "Polish", "French", "German", "Japanese", "Spanish")
+            for lang_xml in langs:
+                if callable(hb_cb):
+                    hb_cb()
                 idx_map = self._get_xml_dialog_index(loc, lang_xml)
+                if callable(hb_cb):
+                    hb_cb()
                 if not idx_map:
                     continue
                 for e in new_events:
@@ -1206,6 +1399,195 @@ class JournalStore:
                         if not norm.lower().endswith(".ogg"):
                             norm += ".ogg"
                         e.setdefault("voice_candidates", {})[vlang] = idx_map.get(norm.casefold(), [])
+
+    @staticmethod
+    def _norm_choice_text(text: str) -> str:
+        s = re.sub(r"<[^>]+>", " ", str(text or ""))
+        s = re.sub(r"\s+", " ", s).strip().casefold()
+        return s
+
+    def _get_reverse_xml_index(self, loc: Path, lang_xml: str) -> dict[str, list[str]]:
+        rev_cache: dict[tuple[str, str], dict[str, list[str]]] = getattr(self, "_xml_reverse_cache", {})
+        self._xml_reverse_cache = rev_cache
+        cache_key = (str(loc), lang_xml)
+        if cache_key in rev_cache:
+            return rev_cache[cache_key]
+        idx_map = self._get_xml_dialog_index(loc, lang_xml)
+        rev: dict[str, list[str]] = {}
+        for k, forms in idx_map.items():
+            for raw in forms:
+                norm = self._norm_choice_text(raw)
+                if norm:
+                    rev.setdefault(norm, []).append(k)
+        rev_cache[cache_key] = rev
+        return rev
+
+    def resolve_choice_options(
+        self,
+        options: list[str],
+        selected_idx: int,
+        loc_dir: Path | None = None,
+        game_lang_xml: str | None = None,
+        target_langs: tuple[str, ...] | None = None,
+    ) -> tuple[str, dict[str, list[str]], list[dict]]:
+        """Resolve UI dialogue choice strings to localization text_keys and all-language translations."""
+        loc = Path(loc_dir) if loc_dir is not None else (self.game_dir / "Localization")
+        hb_cb = getattr(self, "_heartbeat_cb", None)
+        installed_langs = sorted(
+            p.name[:-8] for p in loc.glob("*_xml.pak") if p.name.endswith("_xml.pak")
+        ) if loc.is_dir() else []
+        if target_langs:
+            all_langs = tuple(dict.fromkeys(lx for lx in target_langs if not installed_langs or lx in installed_langs))
+        else:
+            all_langs = tuple(installed_langs) if installed_langs else (
+                "Russian", "Czech", "English", "Polish", "French", "German", "Japanese", "Spanish"
+            )
+
+        cleaned_opts: list[str] = []
+        for raw_opt in options:
+            clean = re.sub(r"<[^>]+>", " ", str(raw_opt or "")).strip()
+            cleaned_opts.append(re.sub(r"\s+", " ", clean))
+
+        def _count_hits(rev_tbl: dict[str, list[str]]) -> int:
+            hits = 0
+            for c in cleaned_opts:
+                if not c or (c.startswith("@") and " " not in c):
+                    continue
+                if rev_tbl.get(self._norm_choice_text(c)):
+                    hits += 1
+                    continue
+                stripped = re.sub(r"^(?:\[[^\]]+\]|\([^)]+\)|\d+[.)])\s*", "", c).strip()
+                if stripped and rev_tbl.get(self._norm_choice_text(stripped)):
+                    hits += 1
+            return hits
+
+        detected_lang = game_lang_xml if (game_lang_xml and game_lang_xml.lower() != "auto") else ""
+        rev: dict[str, list[str]] = {}
+        if detected_lang:
+            rev = self._get_reverse_xml_index(loc, detected_lang)
+        if not detected_lang or (cleaned_opts and _count_hits(rev) == 0):
+            best_lang = detected_lang or (all_langs[0] if all_langs else "English")
+            best_hits = 0
+            best_rev: dict[str, list[str]] = rev
+            for cand_lang in all_langs:
+                if callable(hb_cb):
+                    hb_cb()
+                cand_rev = self._get_reverse_xml_index(loc, cand_lang)
+                if callable(hb_cb):
+                    hb_cb()
+                h = _count_hits(cand_rev)
+                if h > best_hits:
+                    best_hits = h
+                    best_lang = cand_lang
+                    best_rev = cand_rev
+            detected_lang = best_lang
+            rev = best_rev
+
+        lang_tables = {lx: self._get_xml_dialog_index(loc, lx) for lx in all_langs}
+
+        resolved_options: list[dict] = []
+        selected_key = ""
+        selected_translations: dict[str, list[str]] = {}
+
+        for idx, clean in enumerate(cleaned_opts):
+            tkey = ""
+            cand_keys: list[str] = []
+            if clean.startswith("@") and len(clean) > 1 and " " not in clean:
+                tkey = clean[1:]
+            else:
+                norm = self._norm_choice_text(clean)
+                cand_keys = rev.get(norm, [])
+                if not cand_keys and norm:
+                    # Try stripping leading skill-check / number prefixes like "[Красноречие] " or "1. "
+                    stripped = re.sub(r"^(?:\[[^\]]+\]|\([^)]+\)|\d+[.)])\s*", "", clean).strip()
+                    cand_keys = rev.get(self._norm_choice_text(stripped), [])
+                tkey = cand_keys[0] if cand_keys else ""
+
+            tr: dict[str, list[str]] = {}
+            if tkey:
+                for lx, tbl in lang_tables.items():
+                    if tkey in tbl:
+                        tr[lx] = tbl[tkey]
+            if tkey == "ui_end_topic" and not tr:
+                tr = {
+                    "Russian": ["Закончить разговор"],
+                    "Czech": ["Ukončit rozhovor"],
+                    "English": ["End conversation"],
+                    "Polish": ["Zakończ rozmowę"],
+                    "German": ["Gespräch beenden"],
+                    "French": ["Terminer la conversation"],
+                    "Spanish": ["Terminar conversación"],
+                    "Japanese": ["会話を終える"],
+                }
+            if detected_lang and detected_lang not in tr and clean:
+                tr[detected_lang] = [clean]
+
+            is_sel = idx == selected_idx
+            opt_entry = {
+                "index": idx,
+                "raw_text": clean,
+                "text_key": tkey,
+                "translations": tr,
+                "selected": is_sel,
+            }
+            if len(cand_keys) > 1:
+                opt_entry["key_ambiguous"] = True
+                opt_entry["candidate_keys"] = cand_keys[:5]
+            resolved_options.append(opt_entry)
+            if is_sel:
+                selected_key = tkey
+                selected_translations = tr
+
+        if not selected_translations and resolved_options:
+            first = resolved_options[0]
+            selected_key = first["text_key"]
+            selected_translations = first["translations"]
+            first["selected"] = True
+
+        return selected_key, selected_translations, resolved_options
+
+    def resolve_soul_speaker_names(self, raw_speaker: str, loc_dir: Path | None = None) -> dict[str, str]:
+        """Resolve @char_*_uiName (or plain name) from text_ui_soul.xml across RU/EN/CS/PL."""
+        raw = str(raw_speaker or "").strip()
+        if not raw:
+            return {}
+        is_key_candidate = raw.startswith("@") or (" " not in raw and ("_" in raw or raw.endswith("uiName")))
+        if not is_key_candidate:
+            return {"ru": raw, "en": raw, "cs": raw, "pl": raw}
+        key = raw[1:] if raw.startswith("@") else raw
+        loc = Path(loc_dir) if loc_dir is not None else (self.game_dir / "Localization")
+        soul_cache: dict[str, dict[str, str]] = getattr(self, "_xml_soul_cache", {})
+        self._xml_soul_cache = soul_cache
+        out: dict[str, str] = {}
+        for code, lang_xml in (("ru", "Russian"), ("en", "English"), ("cs", "Czech"), ("pl", "Polish")):
+            if lang_xml not in soul_cache:
+                tbl: dict[str, str] = {}
+                pak_p = loc / f"{lang_xml}_xml.pak"
+                if pak_p.is_file():
+                    try:
+                        import xml.etree.ElementTree as ET
+                        with zipfile.ZipFile(pak_p) as zf:
+                            names_set = set(zf.namelist())
+                            for xml_name in ("text_ui_soul.xml", "text_ui_menus.xml"):
+                                if xml_name not in names_set:
+                                    continue
+                                with zf.open(xml_name) as src:
+                                    for _ev, elem in ET.iterparse(src, events=("end",)):
+                                        if elem.tag == "Row":
+                                            cells = list(elem)
+                                            if len(cells) >= 2:
+                                                k = "".join(cells[0].itertext()).strip()
+                                                v = "".join(cells[-1].itertext()).strip()
+                                                if k and v:
+                                                    tbl[k] = v
+                                            elem.clear()
+                    except Exception:
+                        pass
+                soul_cache[lang_xml] = tbl
+            val = soul_cache[lang_xml].get(key, "")
+            if val:
+                out[code] = val
+        return out
 
     def group_conversations(
         self,

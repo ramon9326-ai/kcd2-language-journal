@@ -8,6 +8,9 @@ __pycache__/
 /tmp*/
 /desktop/dist/
 /desktop/build/
+/desktop/build_onedir/
+/desktop/dist_onedir/
+/desktop/release/
 /native_launcher/target/
 /native_sfw_flush/target/
 *.tmp

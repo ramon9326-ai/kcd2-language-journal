@@ -1,62 +1,390 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\KCD2LanguageJournal'),
     [string]$DesktopDir = ([Environment]::GetFolderPath('Desktop')),
     [string]$StartMenuDir = (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'),
+    [string]$GameDir = '',
+    [string]$DataDir = '',
+    [string]$SteamPath = '',
     [bool]$CreateDesktopShortcut = $true,
     [bool]$CreateStartMenuShortcut = $true,
+    [switch]$SkipGameComponents,
+    [switch]$InstallScaleformMod,
+    [switch]$ConfigureSteam,
+    [switch]$AllowSourceFallback,
     [switch]$NoPrompt
 )
 $ErrorActionPreference = 'Stop'
-$projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+. (Join-Path $PSScriptRoot 'maintenance.ps1')
+
+$isBundledRoot = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'KCD2LanguageJournalDesktop.exe')
+$bundleRoot = if ($isBundledRoot) { $PSScriptRoot } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')) }
+$resolvedDataDir = if ($DataDir) { $DataDir } elseif ($env:KCDLJ_DATA_DIR) { $env:KCDLJ_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'KCD2LanguageJournal' }
+
+function Invoke-KcdHelper {
+    param(
+        [string]$ExePath,
+        [string[]]$Arguments,
+        [string]$InputText = ''
+    )
+    $quoted = foreach ($a in $Arguments) {
+        if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
+    }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ExePath
+    $psi.Arguments = ($quoted -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($InputText) {
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($InputText)
+        $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $proc.StandardInput.BaseStream.Flush()
+        $proc.StandardInput.BaseStream.Close()
+    } else {
+        $proc.StandardInput.Close()
+    }
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit(120000)) {
+        $proc.Kill()
+        $proc.WaitForExit()
+        throw "Installation helper timed out: $ExePath"
+    }
+    $stdOut = $stdoutTask.GetAwaiter().GetResult()
+    $stdErr = $stderrTask.GetAwaiter().GetResult()
+    return @{ ExitCode = $proc.ExitCode; StdOut = $stdOut; StdErr = $stdErr }
+}
+
+$InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+Assert-KcdUnlinkedPath $InstallDir
+$journalPath = Join-Path $InstallDir '.kcdlj-update-transaction.json'
+if (Test-Path -LiteralPath $journalPath) {
+    $recoverExe = Join-Path $InstallDir 'KCD2LanguageJournalDesktop.exe'
+    $running = @(Get-CimInstance Win32_Process -Filter "Name='KCD2LanguageJournalDesktop.exe'" | Where-Object { $_.ExecutablePath -eq $recoverExe })
+    if ($running.Count) { throw 'Close Language Journal and its Supervisor before recovering the interrupted update.' }
+    Invoke-KcdRecoverUpdate $InstallDir
+    Write-Host 'Interrupted update recovered and verified.'
+}
+$manifestPath = Join-Path $InstallDir 'install_manifest.json'
+$previous = $null
+if (Test-Path -LiteralPath $manifestPath) {
+    Assert-KcdUnlinkedPath $manifestPath
+    $previous = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($previous.install_dir -ne $InstallDir -or $previous.app -ne 'KCD2 Language Journal Desktop') {
+        throw "Invalid installation manifest: $manifestPath"
+    }
+    if (-not $DataDir -and $previous.data_dir) { $resolvedDataDir = [string]$previous.data_dir }
+    if (-not $SteamPath -and $previous.steam_path) { $SteamPath = [string]$previous.steam_path }
+}
+$resolvedDataDir = [IO.Path]::GetFullPath($resolvedDataDir).TrimEnd('\')
+if ($GameDir) { $GameDir = [IO.Path]::GetFullPath($GameDir).TrimEnd('\') }
+Assert-KcdDisjointDirectories $InstallDir $resolvedDataDir $GameDir
+Assert-KcdUnlinkedPath $resolvedDataDir
+if ($InstallScaleformMod -and $SkipGameComponents) { throw 'Scaleform requires game component installation.' }
+if (-not $SkipGameComponents -and (Get-Process -Name KingdomCome -ErrorAction SilentlyContinue)) {
+    throw 'Close Kingdom Come: Deliverance II before installing or updating game components.'
+}
 
 if (-not $NoPrompt) {
-    $ans = Read-Host "Установить KCD2 Language Journal Desktop в '$InstallDir' и создать ярлык на рабочем столе? [Y/n]"
-    if ($ans -match '^[nNнН]') {
-        $CreateDesktopShortcut = $false
+    Write-Host ""
+    Write-Host "Будет установлено / Components to install:"
+    Write-Host "  - Приложение / Application: $InstallDir\KCD2LanguageJournalDesktop.exe (+ _internal, licenses)"
+    Write-Host "  - Данные пользователя / User data: $resolvedDataDir"
+    if (-not $SkipGameComponents) {
+        $gHint = if ($GameDir) { $GameDir } elseif ($resolvedGameDir) { $resolvedGameDir } else { 'автопоиск Steam KCD2 / auto-detect' }
+        Write-Host "  - Игровые модули / Game ASI helpers: lj_sfw_flush.asi, KCD2_JournalBridge.asi ($gHint)"
     }
+    if ($ConfigureSteam) {
+        Write-Host "  - Интеграция Steam / Steam LaunchOptions: включить (--steam-launch)"
+    }
+    if ($CreateDesktopShortcut -or $CreateStartMenuShortcut) {
+        Write-Host "  - Ярлыки / Shortcuts: Desktop=$CreateDesktopShortcut, StartMenu=$CreateStartMenuShortcut"
+    }
+    Write-Host ""
+    $ans = Read-Host "Установить KCD2 Language Journal Desktop в '$InstallDir'? / Install here? [Y/n]"
+    if ($ans -match '^[nNнН]') { return }
+}
+Write-Host "[1/4] Подготовка и проверка файлов..."
+
+$normInstall = $InstallDir.ToLowerInvariant()
+$exeDst = Join-Path $InstallDir 'KCD2LanguageJournalDesktop.exe'
+Assert-KcdUnlinkedPath $exeDst
+
+function Write-InstallManifest {
+    param($Value)
+    $tempManifest = "$manifestPath.$PID.tmp"
+    [IO.File]::WriteAllText($tempManifest, ($Value | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    if ([IO.File]::Exists($manifestPath)) {
+        [IO.File]::Replace($tempManifest, $manifestPath, [NullString]::Value)
+    } else {
+        [IO.File]::Move($tempManifest, $manifestPath)
+    }
+}
+
+if ($previous) {
+    $history = Join-Path $resolvedDataDir 'install_manifests'
+    New-Item -ItemType Directory -Path $history -Force | Out-Null
+    $stamp = (Get-Date -Format 'yyyyMMdd_HHmmssfff') + '_' + $PID
+    Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $history "$stamp.json")
 }
 
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 
-$exeSrc = Join-Path $projectRoot 'desktop\dist\KCD2LanguageJournalDesktop.exe'
+$exeSrc = if ($isBundledRoot) {
+    Join-Path $bundleRoot 'KCD2LanguageJournalDesktop.exe'
+} else {
+    Join-Path $bundleRoot 'desktop\dist\KCD2LanguageJournalDesktop.exe'
+}
 $exeDst = Join-Path $InstallDir 'KCD2LanguageJournalDesktop.exe'
 $useFrozenExe = Test-Path -LiteralPath $exeSrc
+$runtimeSource = Join-Path (Split-Path -Parent $exeSrc) '_internal'
+$useOneDir = Test-Path -LiteralPath $runtimeSource -PathType Container
+$runtimeFiles = @()
+$modifiedLibraries = @{}
 
 if ($useFrozenExe) {
-    Copy-Item -LiteralPath $exeSrc -Destination $exeDst -Force
-    $assetsSrc = Join-Path $projectRoot 'desktop\assets'
-    $assetsDst = Join-Path $InstallDir 'desktop\assets'
-    if (Test-Path -LiteralPath $assetsSrc) {
-        New-Item -ItemType Directory -Path $assetsDst -Force | Out-Null
-        Get-ChildItem -LiteralPath $assetsSrc -File | Copy-Item -Destination $assetsDst -Force
+    $srcHash = (Get-FileHash -LiteralPath $exeSrc -Algorithm SHA256).Hash.ToLowerInvariant()
+    $dstHash = if (Test-Path -LiteralPath $exeDst) { (Get-FileHash -LiteralPath $exeDst -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }
+    $priorExe = $previous.files | Where-Object { $_.path -eq 'KCD2LanguageJournalDesktop.exe' } | Select-Object -First 1
+    if ($dstHash) {
+        if ($dstHash -ne $srcHash -and $dstHash -ne $priorExe.sha256) {
+            throw "Installed EXE differs from its manifest. Retained: $exeDst"
+        }
+        Stop-KcdJournalForMaintenance $exeDst $resolvedDataDir $previous.version
+    }
+    if ($useOneDir) {
+        $runtimeDest = Join-Path $InstallDir '_internal'
+        $runtimeStage = Join-Path $InstallDir '_internal.kcdlj-staged'
+        $runtimeBackup = Join-Path $InstallDir '_internal.kcdlj-previous'
+        foreach ($path in @($runtimeDest, $runtimeStage, $runtimeBackup)) {
+            Assert-KcdUnlinkedPath $path
+        }
+        if ((Test-Path -LiteralPath $runtimeStage) -or (Test-Path -LiteralPath $runtimeBackup)) {
+            throw 'A previous interrupted runtime update needs recovery before retrying.'
+        }
+        if (Test-Path -LiteralPath $runtimeDest) {
+            $recorded = @{}
+            foreach ($item in $previous.files) {
+                if ($item.path -like '_internal/*') { $recorded[$item.path.ToLowerInvariant()] = $item }
+            }
+            foreach ($file in Get-ChildItem -LiteralPath $runtimeDest -File -Recurse -Force) {
+                Assert-KcdUnlinkedPath $file.FullName
+                $rel = $file.FullName.Substring($InstallDir.Length + 1).Replace('\', '/').ToLowerInvariant()
+                if (-not $recorded.ContainsKey($rel)) {
+                    throw "Runtime contains an unowned or modified file: $($file.FullName)"
+                }
+                $actualHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                $oldRecord = $recorded[$rel]
+                if ($actualHash -ne $oldRecord.sha256 -or $oldRecord.user_modified -eq $true) {
+                    if (-not (Test-KcdReplaceableLgplPath $rel)) { throw "Runtime contains an unowned or modified file: $($file.FullName)" }
+                    $modifiedLibraries[$rel] = $actualHash
+                    Write-Warning "Preserving user-replaced LGPL library: $($file.FullName)"
+                }
+                $recorded.Remove($rel)
+            }
+            if ($recorded.Count) { throw 'Installed runtime is missing files recorded in its manifest.' }
+            Get-ChildItem -LiteralPath $runtimeDest -Directory -Recurse -Force | ForEach-Object {
+                Assert-KcdUnlinkedPath $_.FullName
+            }
+        }
+        $exeBackup = "$exeDst.kcdlj-previous"
+        $exeStage = "$exeDst.kcdlj-staged"
+        foreach ($p in @($exeBackup, $exeStage)) {
+            Assert-KcdUnlinkedPath $p
+            if (Test-Path -LiteralPath $p) { throw "Previous executable transaction file exists: $p" }
+        }
+        if (-not $previous -and $dstHash) { throw 'An existing executable without a manifest cannot be updated safely.' }
+        $expectedRuntime = @(Get-KcdRuntimeSnapshot $runtimeSource)
+        if ($isBundledRoot) {
+            $notices = Join-Path $bundleRoot 'licenses'
+            foreach ($item in @(Get-KcdRuntimeSnapshot $notices)) {
+                $expectedRuntime += @{ path = ('licenses/' + $item.path); sha256 = $item.sha256 }
+            }
+            foreach ($name in @('THIRD_PARTY_LICENSES.md', 'README_BETA.md', 'INDEPENDENT_TESTERS_RU_EN.md')) {
+                $sourceDoc = Join-Path $bundleRoot $name
+                Assert-KcdUnlinkedPath $sourceDoc
+                if (-not (Test-Path -LiteralPath $sourceDoc -PathType Leaf)) { throw "The bundle is missing $name." }
+                $expectedRuntime += @{ path = $name; sha256 = (Get-FileHash -LiteralPath $sourceDoc).Hash.ToLowerInvariant() }
+            }
+        }
+        foreach ($relative in @($modifiedLibraries.Keys)) {
+            $runtimeRelative = $relative.Substring(10)
+            $matchedEntries = @($expectedRuntime | Where-Object { $_.path.ToLowerInvariant() -eq $runtimeRelative })
+            if ($matchedEntries.Count -ne 1) { throw "New version has no matching location for user-replaced library: $relative" }
+            $matchedEntries[0].sha256 = $modifiedLibraries[$relative]
+        }
+        $oldManifestBytes = if ($previous) { [IO.File]::ReadAllBytes($manifestPath) } else { [byte[]]@() }
+        $transaction = @{
+            schema = 1; install_dir = $InstallDir; phase = 'prepared'
+            old_manifest_base64 = if ($previous) { [Convert]::ToBase64String($oldManifestBytes) } else { '' }
+            old_manifest_sha256 = if ($previous) { Get-KcdBytesSha256 $oldManifestBytes } else { '' }
+            old_exe_sha256 = $dstHash; new_exe_sha256 = $srcHash
+            new_manifest_sha256 = ''; had_old_runtime = [bool](Test-Path -LiteralPath $runtimeDest)
+            new_files = $expectedRuntime
+            old_lgpl_overrides = @(foreach ($relative in $modifiedLibraries.Keys) { @{path=$relative;sha256=$modifiedLibraries[$relative]} })
+        }
+        Write-KcdTransactionJournal $journalPath $transaction
+        try {
+            Copy-Item -LiteralPath $runtimeSource -Destination $runtimeStage -Recurse
+            # Keep notices in the same staged tree as the runtime so they are
+            # hashed, updated and removed by the normal ownership manifest.
+            if ($isBundledRoot) {
+                $notices = Join-Path $bundleRoot 'licenses'
+                if (-not (Test-Path -LiteralPath $notices -PathType Container)) { throw 'The bundle is missing its licenses directory.' }
+                Assert-KcdUnlinkedPath $notices
+                Get-ChildItem -LiteralPath $notices -Force -Recurse | ForEach-Object { Assert-KcdUnlinkedPath $_.FullName }
+                if (Test-Path -LiteralPath (Join-Path $runtimeStage 'licenses')) { throw 'Runtime already contains a licenses directory.' }
+                Copy-Item -LiteralPath $notices -Destination $runtimeStage -Recurse
+                foreach ($name in @('THIRD_PARTY_LICENSES.md', 'README_BETA.md', 'INDEPENDENT_TESTERS_RU_EN.md')) {
+                    $sourceDoc = Join-Path $bundleRoot $name
+                    $targetDoc = Join-Path $runtimeStage $name
+                    Assert-KcdUnlinkedPath $sourceDoc
+                    if (-not (Test-Path -LiteralPath $sourceDoc -PathType Leaf)) { throw "The bundle is missing $name." }
+                    if (Test-Path -LiteralPath $targetDoc) { throw "Runtime already contains $name." }
+                    Copy-Item -LiteralPath $sourceDoc -Destination $targetDoc
+                }
+            }
+            foreach ($relative in @($modifiedLibraries.Keys)) {
+                $path = $relative.Substring(10).Replace('/','\')
+                Copy-Item -LiteralPath (Join-Path $runtimeDest $path) -Destination (Join-Path $runtimeStage $path) -Force
+            }
+            Assert-KcdRuntimeSnapshot $runtimeStage $expectedRuntime
+        } catch {
+            Invoke-KcdRecoverUpdate $InstallDir
+            throw
+        }
+        $oldMoved = $false
+        $newMoved = $false
+        try {
+            if (Test-Path -LiteralPath $exeDst) { Copy-Item -LiteralPath $exeDst -Destination $exeBackup }
+            if (Test-Path -LiteralPath $runtimeDest) {
+                Move-Item -LiteralPath $runtimeDest -Destination $runtimeBackup
+                $oldMoved = $true
+            }
+            Move-Item -LiteralPath $runtimeStage -Destination $runtimeDest
+            $newMoved = $true
+            Copy-Item -LiteralPath $exeSrc -Destination $exeStage
+            if ((Get-FileHash -LiteralPath $exeStage).Hash -ne $srcHash) { throw 'Staged executable checksum mismatch.' }
+            if ([IO.File]::Exists($exeDst)) { [IO.File]::Replace($exeStage, $exeDst, [NullString]::Value) }
+            else { [IO.File]::Move($exeStage, $exeDst) }
+            Write-Host "[2/4] Проверка запуска приложения и аудиоворкера..."
+            $probe = Invoke-KcdHelper -ExePath $exeDst -Arguments @('--install-helper', '--check-deps', '--data-dir', $resolvedDataDir)
+            Read-KcdHelperResult $probe 'Validate new runtime' | Out-Null
+            $audioProbe = Invoke-KcdHelper -ExePath $exeDst -Arguments @('--audio-worker') -InputText "{`"command`":`"quit`"}`n"
+            $audioResult = Read-KcdHelperResult $audioProbe 'Validate audio runtime'
+            if ($audioResult.state -ne 'closed') { throw 'Audio runtime did not exit cleanly.' }
+            $runtimeFiles = @(Get-ChildItem -LiteralPath $runtimeDest -File -Recurse | ForEach-Object {
+                $_.FullName.Substring($InstallDir.Length + 1).Replace('\', '/')
+            })
+            $newFiles = @(
+                foreach ($item in $previous.files) {
+                    if ($item.path -ne 'KCD2LanguageJournalDesktop.exe' -and $item.path -notlike '_internal/*') {
+                        $item
+                    }
+                }
+                foreach ($relative in @('KCD2LanguageJournalDesktop.exe') + $runtimeFiles) {
+                    $entry = @{
+                        path = $relative
+                        sha256 = (Get-FileHash -LiteralPath (Join-Path $InstallDir $relative) -Algorithm SHA256).Hash.ToLowerInvariant()
+                    }
+                    if ($modifiedLibraries.ContainsKey($relative.ToLowerInvariant())) { $entry.user_modified = $true }
+                    $entry
+                }
+            )
+            $newManifest = @{
+                app = 'KCD2 Language Journal Desktop'
+                version = '0.9.2-beta'
+                installed_at = Get-Date -Format 's'
+                install_dir = $InstallDir
+                data_dir = $resolvedDataDir
+                game_dir = if ($previous) { $previous.game_dir } else { '' }
+                steam_path = $SteamPath
+                shortcuts = if ($previous) { @($previous.shortcuts) } else { @() }
+                game_files = if ($previous) { @($previous.game_files) } else { @() }
+                files = $newFiles
+            }
+            $manifestBytes = [Text.UTF8Encoding]::new($false).GetBytes(($newManifest | ConvertTo-Json -Depth 8))
+            $transaction.new_manifest_sha256 = Get-KcdBytesSha256 $manifestBytes
+            Write-KcdTransactionJournal $journalPath $transaction
+            Write-InstallManifest $newManifest
+            $transaction.phase = 'committed'
+            Write-KcdTransactionJournal $journalPath $transaction
+            Invoke-KcdRecoverUpdate $InstallDir
+        } catch {
+            if (Test-Path -LiteralPath $journalPath) { Invoke-KcdRecoverUpdate $InstallDir }
+            throw
+        }
+        $dstHash = $srcHash
+    }
+    if ($dstHash -ne $srcHash) {
+        for ($attempt = 1; $attempt -le 15; $attempt++) {
+            try {
+                $stagedExe = "$exeDst.$PID.tmp"
+                Copy-Item -LiteralPath $exeSrc -Destination $stagedExe -Force
+                if ([IO.File]::Exists($exeDst)) {
+                    [IO.File]::Replace($stagedExe, $exeDst, [NullString]::Value)
+                } else {
+                    [IO.File]::Move($stagedExe, $exeDst)
+                }
+                break
+            } catch {
+                if ($attempt -ge 15) { throw }
+                Start-Sleep -Milliseconds 500
+            }
+        }
+    }
+    $compDst = Join-Path $InstallDir 'game_components'
+    Assert-KcdUnlinkedPath $compDst
+    New-Item -ItemType Directory -Path $compDst -Force | Out-Null
+    foreach ($pair in @(
+        @{ name = 'lj_sfw_flush.asi'; dev = 'native_sfw_flush\lj_sfw_flush.asi' },
+        @{ name = 'KCD2_JournalBridge.asi'; dev = 'tools\native_bridge\KCD2_JournalBridge.asi' }
+    )) {
+        Assert-KcdUnlinkedPath (Join-Path $compDst $pair.name)
+        $c1 = Join-Path $bundleRoot ("game_components\" + $pair.name)
+        $c2 = Join-Path $bundleRoot $pair.dev
+        if (Test-Path -LiteralPath $c1) {
+            Copy-Item -LiteralPath $c1 -Destination (Join-Path $compDst $pair.name) -Force
+        } elseif (Test-Path -LiteralPath $c2) {
+            Copy-Item -LiteralPath $c2 -Destination (Join-Path $compDst $pair.name) -Force
+        }
     }
 } else {
-    # Copy ONLY own application code (never copy game .pak, .ogg, or user storage)
-    $copyDirs = @('tools', 'locales')
-    foreach ($d in $copyDirs) {
-        $src = Join-Path $projectRoot $d
+    Write-Warning '[DEV SOURCE INSTALL] Standalone EXE not found; installing complete Python source layout.'
+    foreach ($d in @('tools', 'locales')) {
+        $src = Join-Path $bundleRoot $d
         $dst = Join-Path $InstallDir $d
         if (Test-Path -LiteralPath $src) {
             if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
             Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
         }
     }
+    $objDir = Join-Path $InstallDir 'tools\native_bridge\obj'
+    if (Test-Path -LiteralPath $objDir) { Remove-Item -LiteralPath $objDir -Recurse -Force }
 
-    # Install ONLY Python runtime sources and small assets; never bundle PyInstaller build outputs.
     $deskDst = Join-Path $InstallDir 'desktop'
     New-Item -ItemType Directory -Path $deskDst -Force | Out-Null
-    foreach ($f in @('app.py', 'requirements.txt')) {
-        Copy-Item -LiteralPath (Join-Path $projectRoot "desktop\$f") -Destination (Join-Path $deskDst $f) -Force
+    foreach ($f in @('app.py', 'overlay_controller.py', 'i18n.py', 'requirements.txt')) {
+        $fp = Join-Path $bundleRoot "desktop\$f"
+        if (Test-Path -LiteralPath $fp) {
+            Copy-Item -LiteralPath $fp -Destination (Join-Path $deskDst $f) -Force
+        }
     }
-    $assetsSrc = Join-Path $projectRoot 'desktop\assets'
+    $assetsSrc = Join-Path $bundleRoot 'desktop\assets'
     if (Test-Path -LiteralPath $assetsSrc) {
         $assetsDst = Join-Path $deskDst 'assets'
         New-Item -ItemType Directory -Path $assetsDst -Force | Out-Null
         Get-ChildItem -LiteralPath $assetsSrc -File | Copy-Item -Destination $assetsDst -Force
     }
 
-    $workerSrc = Join-Path $projectRoot 'experiments\04-player-controls'
+    $workerSrc = Join-Path $bundleRoot 'experiments\04-player-controls'
     $workerDst = Join-Path $InstallDir 'experiments\04-player-controls'
     New-Item -ItemType Directory -Path $workerDst -Force | Out-Null
     foreach ($f in @('audio_worker.py', 'audio_probe.py')) {
@@ -65,29 +393,189 @@ if ($useFrozenExe) {
             Copy-Item -LiteralPath $fp -Destination (Join-Path $workerDst $f) -Force
         }
     }
+    $bridgeSrc = Join-Path $bundleRoot 'experiments\05-game-bridge\log_bridge.py'
+    if (Test-Path -LiteralPath $bridgeSrc) {
+        $bridgeDst = Join-Path $InstallDir 'experiments\05-game-bridge'
+        New-Item -ItemType Directory -Path $bridgeDst -Force | Out-Null
+        Copy-Item -LiteralPath $bridgeSrc -Destination (Join-Path $bridgeDst 'log_bridge.py') -Force
+    }
 
-    # Clean up any __pycache__ inside InstallDir
     Get-ChildItem -LiteralPath $InstallDir -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 
-    # Write hidden launcher VBS inside InstallDir
     $vbsPath = Join-Path $InstallDir 'Launch_Desktop.vbs'
     $vbsBody = @"
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 baseDir = fso.GetParentFolderName(WScript.ScriptFullName)
 shell.CurrentDirectory = baseDir
-pyw = "C:\Python314\pythonw.exe"
-If Not fso.FileExists(pyw) Then pyw = "pythonw.exe"
+pyw = "pythonw.exe"
+On Error Resume Next
+Set exec = shell.Exec("cmd.exe /c where pythonw.exe 2>nul")
+If Err.Number = 0 Then
+    firstLine = Trim(exec.StdOut.ReadLine())
+    If firstLine <> "" And fso.FileExists(firstLine) Then pyw = firstLine
+End If
+On Error GoTo 0
 shell.Run """" & pyw & """ -X utf8 """ & baseDir & "\desktop\app.py""", 1, False
 "@
     [IO.File]::WriteAllText($vbsPath, $vbsBody, [Text.UTF8Encoding]::new($false))
 }
 
-# Copy uninstaller into InstallDir
 $uninstSrc = Join-Path $PSScriptRoot 'uninstall_desktop.ps1'
 $uninstDst = Join-Path $InstallDir 'uninstall_desktop.ps1'
+Assert-KcdUnlinkedPath $uninstDst
 Copy-Item -LiteralPath $uninstSrc -Destination $uninstDst -Force
+Assert-KcdUnlinkedPath (Join-Path $InstallDir 'maintenance.ps1')
+$maintenance = Join-Path $PSScriptRoot 'maintenance.ps1'
+Copy-Item -LiteralPath $maintenance -Destination (Join-Path $InstallDir 'maintenance.ps1') -Force
 
+$gameFiles = @()
+if ($previous -and $previous.game_files) { $gameFiles = @($previous.game_files) }
+$resolvedGameDir = if ($previous -and $previous.game_dir) { [string]$previous.game_dir } else { '' }
+function Save-CurrentInstallation {
+    param([string[]]$Shortcuts = @())
+    $trackedPaths = @('KCD2LanguageJournalDesktop.exe', 'uninstall_desktop.ps1', 'maintenance.ps1',
+        'game_components/lj_sfw_flush.asi', 'game_components/KCD2_JournalBridge.asi')
+    $trackedPaths += $runtimeFiles
+    if (-not $useFrozenExe) {
+        $trackedPaths = @(Get-ChildItem -LiteralPath $InstallDir -File -Recurse |
+            Where-Object FullName -ne $manifestPath |
+            ForEach-Object { $_.FullName.Substring($InstallDir.Length + 1).Replace('\', '/') })
+    }
+    $files = @(
+        foreach ($rel in $trackedPaths) {
+            $path = Join-Path $InstallDir $rel
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                $entry = @{ path = $rel; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+                if ($modifiedLibraries.ContainsKey($rel.ToLowerInvariant())) { $entry.user_modified = $true }
+                $entry
+            }
+        }
+    )
+    foreach ($oldFile in $previous.files) {
+        if ($oldFile.path -in @('desktop/assets/hare_back.png', 'desktop/assets/kcd2_journal.ico', 'desktop/assets/kcd2_journal_icon.png')) {
+            $files += $oldFile
+        }
+    }
+    Write-InstallManifest @{
+        app = 'KCD2 Language Journal Desktop'
+        version = if ($useOneDir) { '0.9.2-beta' } else { '0.9.1-beta' }
+        installed_at = Get-Date -Format 's'
+        install_dir = $InstallDir
+        data_dir = $resolvedDataDir
+        game_dir = $resolvedGameDir
+        steam_path = $SteamPath
+        shortcuts = @( $Shortcuts + @($previous.shortcuts) | Where-Object { $_ } | Select-Object -Unique )
+        game_files = $gameFiles
+        files = $files
+    }
+}
+if ($useFrozenExe) {
+    $prevDataEnv = $env:KCDLJ_DATA_DIR
+    $env:KCDLJ_DATA_DIR = $resolvedDataDir
+    try {
+        if (-not $SkipGameComponents -and $GameDir) {
+            if ($gameFiles.Count -and $resolvedGameDir -ne $GameDir) {
+                throw 'Uninstall the tracked components from the previous KCD2 directory before selecting another.'
+            }
+            $resolvedGameDir = $GameDir
+        } elseif (-not $SkipGameComponents -and -not $resolvedGameDir) {
+            $detRes = Invoke-KcdHelper -ExePath $exeDst -Arguments @('--install-helper', '--detect-game', '--data-dir', $resolvedDataDir)
+            $det = Read-KcdHelperResult $detRes 'Game detection'
+            if ($det.installations) {
+                $validGame = $det.installations | Where-Object { $_.valid } | Select-Object -First 1
+                if ($validGame) { $resolvedGameDir = [string]$validGame.game_dir }
+            }
+        }
+
+        Assert-KcdDisjointDirectories $InstallDir $resolvedDataDir $resolvedGameDir
+        if (-not $SkipGameComponents -and $resolvedGameDir) {
+            Write-Host "[3/4] Установка и проверка игровых компонентов ($resolvedGameDir)..."
+            $depRes = Invoke-KcdHelper -ExePath $exeDst -Arguments @('--install-helper', '--check-deps', '--game-dir', $resolvedGameDir, '--source-root', $InstallDir, '--data-dir', $resolvedDataDir)
+            $dep = Read-KcdHelperResult $depRes 'Check game dependencies'
+            if ($dep.game) {
+                if ($dep.game.valid) {
+                    $deployArgs = @('--install-helper', '--deploy-game', '--game-dir', $resolvedGameDir, '--source-root', $InstallDir, '--data-dir', $resolvedDataDir)
+                    if ($InstallScaleformMod) { $deployArgs += '--install-scaleform' }
+                    if ($previous) { $deployArgs += @('--manifest', $manifestPath) }
+                    $deployRes = Invoke-KcdHelper -ExePath $exeDst -Arguments $deployArgs
+                    $deployObj = Read-KcdHelperResult $deployRes 'Install game components'
+                    $merged = @{}
+                    foreach ($entry in $gameFiles) { $merged[$entry.rel] = $entry }
+                    foreach ($entry in $deployObj.installed_files) { $merged[$entry.rel] = $entry }
+                    $gameFiles = @($merged.Values)
+                    $resolvedGameDir = [string]$deployObj.game_dir
+                    Save-CurrentInstallation
+                    $depAfterRes = Invoke-KcdHelper -ExePath $exeDst -Arguments @('--install-helper', '--check-deps', '--game-dir', $resolvedGameDir, '--source-root', $InstallDir, '--data-dir', $resolvedDataDir)
+                    $dep = Read-KcdHelperResult $depAfterRes 'Verify game dependencies'
+                    Write-Host "KCD2 detected: $resolvedGameDir"
+                    Write-Host "  dinput8.dll (Ultimate ASI Loader): $($dep.dinput8_dll.status)"
+                    Write-Host "  KCD2_SoundFramework.asi: $($dep.sound_framework_asi.status)"
+                    Write-Host "  KCD2_SoundFramework.ini (SpeakLog): $($dep.sound_framework_ini.status)"
+                    Write-Host "  lj_sfw_flush.asi: $($dep.sfw_flush_asi.status)"
+                    Write-Host "  KCD2_JournalBridge.asi: $($dep.journal_bridge_asi.status)"
+                    if ($dep.missing_third_party -and $dep.missing_third_party.Count -gt 0) {
+                        Write-Warning "Missing third-party dependencies (MIT, install manually from official GitHub releases):"
+                        Write-Host "  - Ultimate ASI Loader: $($dep.dinput8_dll.url)"
+                        Write-Host "  - KCD2 Sound Framework: $($dep.sound_framework_asi.url)"
+                    }
+                } else {
+                    throw "Game directory '$resolvedGameDir' is missing KingdomCome.exe or Localization/*_xml.pak."
+                }
+            }
+        }
+
+        if ($InstallScaleformMod -and ($SkipGameComponents -or -not $resolvedGameDir)) {
+            throw 'Scaleform installation requires a game directory and game component installation.'
+        }
+
+        Save-CurrentInstallation
+
+        # Refresh Steam when requested or when updating this installation's wrapper.
+        $wrapperPath = Join-Path $resolvedDataDir 'steam_launch_wrapper.cmd'
+        $wrapperOwnedByThisInstall = $false
+        if (Test-Path -LiteralPath $wrapperPath) {
+            $wTxt = Get-Content -LiteralPath $wrapperPath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+            if ($wTxt -and $wTxt.ToLowerInvariant().Contains($normInstall + '\')) {
+                $wrapperOwnedByThisInstall = $true
+            }
+        }
+        if ($ConfigureSteam -or $wrapperOwnedByThisInstall) {
+            $stArgs = @('--install-helper', '--steam-status', '--data-dir', $resolvedDataDir)
+            if ($SteamPath) { $stArgs += @('--steam-path', $SteamPath) }
+            $stRes = Invoke-KcdHelper -ExePath $exeDst -Arguments $stArgs
+            $steamConfiguredBefore = $false
+            $configuredIds = @()
+            if ($stRes.ExitCode -eq 0 -and $stRes.StdOut) {
+                $stObj = $stRes.StdOut | ConvertFrom-Json
+                $steamConfiguredBefore = [bool]$stObj.configured
+                if ($stObj.profiles) {
+                    $configuredIds = @($stObj.profiles | Where-Object { $_.is_configured } | ForEach-Object { [string]$_.account_id })
+                }
+            }
+            if ($ConfigureSteam -or $steamConfiguredBefore) {
+                $scArgs = @('--install-helper', '--steam-configure', '--target', $exeDst, '--data-dir', $resolvedDataDir)
+                if ($SteamPath) { $scArgs += @('--steam-path', $SteamPath) }
+                if ($configuredIds.Count -gt 0) {
+                    $scArgs += @('--profile-ids', ($configuredIds -join ','))
+                }
+                $scRes = Invoke-KcdHelper -ExePath $exeDst -Arguments $scArgs
+                if ($scRes.StdOut) {
+                    $scObj = $scRes.StdOut | ConvertFrom-Json
+                    if (-not $scObj.ok) {
+                        Write-Warning "Steam integration notice: $($scObj.reason)"
+                    } else {
+                        Write-Host "Steam LaunchOptions updated: $($scObj.wrapper)"
+                    }
+                }
+            }
+        }
+    } finally {
+        $env:KCDLJ_DATA_DIR = $prevDataEnv
+    }
+}
+
+Write-Host "[4/4] Создание ярлыков..."
 $wsh = New-Object -ComObject WScript.Shell
 $iconPath = Join-Path $InstallDir 'desktop\assets\kcd2_journal.ico'
 $createdShortcuts = @()
@@ -126,17 +614,5 @@ if ($CreateStartMenuShortcut -and $StartMenuDir) {
     $createdShortcuts += $smPath
 }
 
-$manifest = @{
-    app = 'KCD2 Language Journal Desktop'
-    installed_at = (Get-Date -Format 's')
-    install_dir = $InstallDir
-    shortcuts = $createdShortcuts
-    files = @(Get-ChildItem -LiteralPath $InstallDir -File -Recurse | ForEach-Object {
-        @{
-            path = $_.FullName.Substring($InstallDir.Length + 1).Replace('\', '/')
-            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
-    })
-}
-[IO.File]::WriteAllText((Join-Path $InstallDir 'install_manifest.json'), ($manifest | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+Save-CurrentInstallation -Shortcuts $createdShortcuts
 Write-Host "Installed KCD2 Language Journal Desktop to: $InstallDir"

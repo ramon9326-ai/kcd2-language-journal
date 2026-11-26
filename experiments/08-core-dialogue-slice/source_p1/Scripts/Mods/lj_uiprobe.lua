@@ -24,7 +24,25 @@ local function emitPlaybackMarker(language, seq)
   System.LogAlways("[LJBRIDGE_TEST] FLUSH")
 end
 
+local function isDesktopOverlayMode()
+  LJ_UI_MODE = nil
+  loadLuaFromDisk("Scripts/lj_ui_mode.lua")
+  if type(LJ_UI_MODE) ~= "string" and Script.LoadScript then
+    pcall(function()
+      Script.LoadScript("Scripts/lj_ui_mode.lua", true)
+    end)
+  end
+  return tostring(LJ_UI_MODE or "") == "desktop_overlay"
+end
+
 function LJUIProbe.ShowDialog()
+  if isDesktopOverlayMode() then
+    log("SHOW_SKIPPED_DESKTOP_OVERLAY")
+    if LJUIProbe.journalVisible then
+      LJUIProbe.CloseDialog()
+    end
+    return
+  end
   log("JOURNAL_OPEN_REQUEST")
   -- Ensure legacy ApseModalDialog is hidden so it never overlaps
   pcall(function()
@@ -178,6 +196,13 @@ function LJUIProbe.CloseDialog()
 end
 
 function LJUIProbe.ToggleDialog()
+  if isDesktopOverlayMode() then
+    log("TOGGLE_SKIPPED_DESKTOP_OVERLAY")
+    if LJUIProbe.journalVisible then
+      LJUIProbe.CloseDialog()
+    end
+    return
+  end
   if LJUIProbe.journalVisible then
     LJUIProbe.CloseDialog()
   else

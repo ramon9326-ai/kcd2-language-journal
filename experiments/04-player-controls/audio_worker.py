@@ -7,6 +7,7 @@ import json
 import math
 import sys
 import wave
+import zipfile
 from collections import OrderedDict
 from pathlib import Path
 
@@ -526,6 +527,21 @@ class Player:
         elif cmd == 'clear_cache':
             self.clip_cache.clear()
             self.clip_cache_bytes = 0
+        elif cmd == 'set_pak_index_cache':
+            use_disk = bool(request.get('use_disk_cache', False))
+            cdir = request.get('cache_dir')
+            audio_probe._DISK_INDEX_CACHE_DIR = Path(cdir) if (use_disk and cdir) else None
+        elif cmd == 'warmup':
+            use_disk = bool(request.get('use_disk_cache', False))
+            cdir = request.get('cache_dir')
+            audio_probe._DISK_INDEX_CACHE_DIR = Path(cdir) if (use_disk and cdir) else None
+            info = audio_probe.warmup_pak_index(
+                languages=request.get('languages'),
+                cache_dir=audio_probe._DISK_INDEX_CACHE_DIR,
+            )
+            st = self.status()
+            st['warmup'] = info
+            return st
         elif cmd != 'status':
             raise ValueError('Unknown command')
         return self.status()
@@ -534,9 +550,12 @@ class Player:
 def main():
     player = Player()
     try:
-        for line in sys.stdin:
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                break
             try:
-                request = json.loads(line)
+                request = json.loads(line.lstrip("\ufeff"))
                 if not isinstance(request, dict):
                     raise ValueError('Expected a JSON object')
                 if request.get('command') == 'quit':
@@ -545,7 +564,7 @@ def main():
                     return
                 result = player.command(request)
                 print(json.dumps({'ok': True, **result}, ensure_ascii=False), flush=True)
-            except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+            except (ValueError, KeyError, TypeError, OSError, RuntimeError, zipfile.BadZipFile) as exc:
                 print(json.dumps({'ok': False, 'error': str(exc)}, ensure_ascii=False), flush=True)
     finally:
         player.close_device()

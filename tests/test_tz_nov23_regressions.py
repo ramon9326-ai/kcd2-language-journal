@@ -229,7 +229,7 @@ class TzNov23RegressionTests(unittest.TestCase):
             win = MainWindow(db_path=base / "journal.db", game_dir=None, migrate_legacy=False)
             win.tabs.setCurrentWidget(win.tab_convs)
             self.assertGreaterEqual(win.conv_lines.count(), 2)
-            self.assertIn("Выбранный ответ", win.conv_lines.item(0).text())
+            self.assertIn("Генри (Выбор)", win.conv_lines.item(0).text())
             win.conv_lines.setCurrentRow(0)
             self.assertFalse(win.conv_sides[0]["play"].isEnabled())
             win.close()
@@ -311,6 +311,8 @@ class TzNov23RegressionTests(unittest.TestCase):
             gdir = base / "game"
             (gdir / "Localization").mkdir(parents=True)
             db = JournalDatabase(base / "j.db")
+            from profile_db import save_capture_settings
+            save_capture_settings({"ui_mode": "classic_scaleform"}, base)
             db.append_event({"world_datetime": "23.11.2026 11:44:55", "scene_group": "forge", "speaker_ru": "NPC (magdalena)", "text_key": "k1"})
             db.append_event({"world_datetime": "23.11.2026 11:44:57", "scene_group": "forge", "speaker_ru": "Генри (Герой)", "role": "protagonist", "text_key": "k2"})
             desktop_groups = db.get_conversation_groups()
@@ -337,6 +339,8 @@ class TzNov23RegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             base = Path(t)
             db = JournalDatabase(base / "j.db")
+            from profile_db import save_capture_settings
+            save_capture_settings({"ui_mode": "classic_scaleform"}, base)
             ins = db.append_event({
                 "event_uid": "ev_fixed_uid_1",
                 "voice_path": "Localization/dialog/kutnohorsko/legacy_of_the_forge/uchazec/amil_uvod_magdalena_ty_ses_kov_YR76",

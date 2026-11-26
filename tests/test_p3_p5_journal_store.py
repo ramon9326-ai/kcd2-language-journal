@@ -17,6 +17,7 @@ import time
 import unittest
 from array import array
 from pathlib import Path
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -24,8 +25,9 @@ sys.path.insert(0, str(ROOT / "experiments" / "04-player-controls"))
 sys.path.insert(0, str(ROOT / "experiments" / "05-game-bridge"))
 
 from audio_worker import Player
-from journal_store import JournalStore, LanguageRegistry, classify_speech_event
+from journal_store import SEED_ENRICHED, JournalStore, LanguageRegistry, classify_speech_event
 from journal_supervisor import run_supervisor
+from profile_db import save_capture_settings
 
 FAKE_WORKER = ROOT / "tests" / "fixtures" / "fake_audio_worker.py"
 
@@ -46,7 +48,13 @@ class PhasesP3ToP5Test(unittest.TestCase):
             vocab_p = tdir / "vocab.json"
             exp_dir = tdir / "exports"
 
-            store = JournalStore(history_path=hist_p, vocab_path=vocab_p, game_dir=Path(tmp) / "no_game")
+            store = JournalStore(
+                history_path=hist_p,
+                vocab_path=vocab_p,
+                seed_path=SEED_ENRICHED,
+                game_dir=Path(tmp) / "no_game",
+                seed_default_vocab=True,
+            )
             self.assertEqual(len(store.events), 62)
             self.assertIn("1", store.vocabulary)
             self.assertIn("4", store.vocabulary)
@@ -83,14 +91,13 @@ class PhasesP3ToP5Test(unittest.TestCase):
             # record_ambient=False skips ambient lines, keeps conversation
             res_off = store.ingest_speaklog_lines(amb_lines, record_ambient=False)
             self.assertEqual([e["text_key"] for e in res_off], ["conv_stepan_k"])
-            # record_ambient=True + dedup_ambient=True keeps only first occurrence of repeated ambient key
+            # Legacy dedup settings cannot suppress two distinct ambient occurrences.
             amb_lines2 = [
                 "[2026-11-22 20:11:01.100] [INFO   ] :: SpeakLog: Localization/dialog/open_world/bark_c key 'bark_dup_k' volume '80' (speaker 0x1)",
                 "[2026-11-22 20:11:02.100] [INFO   ] :: SpeakLog: Localization/dialog/open_world/bark_d key 'bark_dup_k' volume '80' (speaker 0x2)",
             ]
             res_dedup = store.ingest_speaklog_lines(amb_lines2, record_ambient=True, dedup_ambient=True)
-            self.assertEqual(len(res_dedup), 1)
-            self.assertEqual(res_dedup[0]["text_key"], "bark_dup_k")
+            self.assertEqual([ev["text_key"] for ev in res_dedup], ["bark_dup_k", "bark_dup_k"])
             exported_json = json.loads(Path(paths["json"]).read_text(encoding="utf-8"))
             self.assertEqual(exported_json["count"], 3)
             exported_txt = Path(paths["txt"]).read_text(encoding="utf-8")
@@ -139,7 +146,9 @@ class PhasesP3ToP5Test(unittest.TestCase):
             store = JournalStore(
                 history_path=tdir / "history.jsonl",
                 vocab_path=tdir / "vocab.json",
+                seed_path=SEED_ENRICHED,
                 game_dir=tdir / "no_game",
+                seed_default_vocab=True,
             )
             card = store.format_clipboard_card(1, primary_lang="ru", lane1_lang="cs", lane2_lang="en")
             self.assertIn("Запись #1", card)
@@ -155,6 +164,7 @@ class PhasesP3ToP5Test(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
+            save_capture_settings({"ui_mode": "classic_scaleform"}, tdir)
             kcd_log = tdir / "kcd.log"
             sfw_log = tdir / "KCD2_SoundFramework.log"
             hist_p = tdir / "history.jsonl"
@@ -236,8 +246,10 @@ class PhasesP3ToP5Test(unittest.TestCase):
             seq_a = added[0]["sequence_in_log"]
             seq_b = added[1]["sequence_in_log"]
             seq_c = added[2]["sequence_in_log"]
-            self.assertEqual(convs[-2]["event_sequences"], [seq_a, seq_b])
-            self.assertEqual(convs[-1]["event_sequences"], [seq_c])
+            grp_ab = [c for c in convs if seq_a in c["event_sequences"]]
+            self.assertEqual(len(grp_ab), 1)
+            self.assertEqual(grp_ab[0]["event_sequences"], [seq_a, seq_b])
+            self.assertTrue(any(c["event_sequences"] == [seq_c] for c in convs))
 
     def test_07_p0_safe_voice_pack_manager_and_cache_separation(self) -> None:
         """P0 acceptance: dry-run, single-language delete, partial status, locked file, and separated cache cleanup."""
@@ -326,6 +338,7 @@ class PhasesP3ToP5Test(unittest.TestCase):
             self.assertEqual(clr_app["removed_files"], 1)
             self.assertTrue((loc / "english-part0.pak").is_file())
 
+    @pytest.mark.real_game_pak_ro
     def test_08_p3_audio_worker_byte_cache_limit_and_ab_state(self) -> None:
         """P3 acceptance: byte-limited LRU cache eviction, clear_cache, and engine-level set_ab."""
         import subprocess
