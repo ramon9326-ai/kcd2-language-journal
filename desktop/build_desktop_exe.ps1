@@ -25,9 +25,9 @@ foreach ($d in @($stageTools, $stageComponents)) {
 }
 Get-ChildItem -LiteralPath (Join-Path $projectRoot 'tools') -Filter '*.py' -File | Copy-Item -Destination $stageTools -Force
 foreach ($comp in @(
-    (Join-Path $projectRoot 'native_sfw_flush\lj_sfw_flush.asi'),
-    (Join-Path $projectRoot 'tools\native_bridge\KCD2_JournalBridge.asi')
-)) {
+        (Join-Path $projectRoot 'native_sfw_flush\lj_sfw_flush.asi'),
+        (Join-Path $projectRoot 'tools\native_bridge\KCD2_JournalBridge.asi')
+    )) {
     if (Test-Path -LiteralPath $comp) {
         Copy-Item -LiteralPath $comp -Destination $stageComponents -Force
     }
@@ -107,7 +107,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 $outputExe = if ($OneDir) {
     Join-Path $distDir 'KCD2LanguageJournalDesktop\KCD2LanguageJournalDesktop.exe'
-} else {
+}
+else {
     Join-Path $distDir 'KCD2LanguageJournalDesktop.exe'
 }
 
