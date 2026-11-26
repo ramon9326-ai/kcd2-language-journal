@@ -14,7 +14,7 @@
   - Общий `Invoke-KcdHelper` вынесен в `desktop/installer/maintenance.ps1` и убран из дублей в `install_desktop.ps1` / `uninstall_desktop.ps1`.
 - **Проверки и сборка `0.9.3`**:
   - Изолированный `pytest`: **163 passed, 5 deselected** (`KCDLJ_STRICT_TEST_ISOLATION=1`).
-  - Конвейер `scripts/prepare_release.ps1` (`VERIFIED`): `KCD2_Language_Journal_0.9.3.zip` (SHA-256 `d2c4c9c326c6b3d6a2858f33f4e2f09ec89e9e96eacd6fee896dd1ad82200e8c`), `KCD2_Language_Journal_0.9.3-sources.zip` (SHA-256 `e8941e7f70ab855c551e04388a7a6d2c8de6a89c348eafa704ee11a308765f76`), `verify_public_beta.ps1` (**PUBLIC_BETA_VERIFICATION_OK**, A–E).
+  - Конвейер `scripts/prepare_release.ps1` (`VERIFIED`): `KCD2_Language_Journal_0.9.3.zip` (SHA-256 `88d964542b34d679cac35ecf3283001eb2a362eb6f9133746d8c08b26c50a692`), `KCD2_Language_Journal_0.9.3-sources.zip` (SHA-256 `80089ceaadd3d76acddcc6e367465adaf876234430e983bcad67e45d9e1a9362`), `verify_public_beta.ps1` (**PUBLIC_BETA_VERIFICATION_OK**, A–E).
 
 ## Кандидат onedir 0.9.2-beta (26.11.2026 — готов к приёмке владельцем)
 
