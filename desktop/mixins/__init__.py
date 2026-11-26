@@ -7,6 +7,7 @@ try:
     from mixins.conversations_tab import ConversationsTabMixin
     from mixins.search_and_feed import SearchAndFeedMixin
     from mixins.settings_and_steam import SettingsAndSteamMixin
+    from mixins.ui_builders import UiBuildersMixin
     from mixins.vocab_tab import VocabTabMixin
 except ImportError:
     from desktop.mixins.audio_actions import AudioActionsMixin
@@ -14,6 +15,7 @@ except ImportError:
     from desktop.mixins.conversations_tab import ConversationsTabMixin
     from desktop.mixins.search_and_feed import SearchAndFeedMixin
     from desktop.mixins.settings_and_steam import SettingsAndSteamMixin
+    from desktop.mixins.ui_builders import UiBuildersMixin
     from desktop.mixins.vocab_tab import VocabTabMixin
 
 __all__ = [
@@ -22,5 +24,6 @@ __all__ = [
     "ConversationsTabMixin",
     "SearchAndFeedMixin",
     "SettingsAndSteamMixin",
+    "UiBuildersMixin",
     "VocabTabMixin",
 ]

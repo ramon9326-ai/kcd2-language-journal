@@ -1,5 +1,21 @@
 # Состояние проекта KCD2 Language Journal
 
+## Релиз 0.9.3 (27.11.2026 — модульный рефакторинг на ветке `main`)
+
+- **Модульная архитектура Desktop (`desktop/`)**:
+  - `desktop/app.py` сокращён с `5 543` до `895` строк.
+  - Выделены `desktop/constants.py`, `desktop/widgets.py`, `desktop/audio_controller.py`, `desktop/process_ipc.py` и 7 миксинов в `desktop/mixins/` (`ui_builders.py`, `search_and_feed.py`, `conversations_tab.py`, `choices_tab.py`, `vocab_tab.py`, `settings_and_steam.py`, `audio_actions.py`).
+- **Модульная архитектура ядра (`tools/`) и отвязка от `experiments/`**:
+  - `audio_probe.py`, `audio_worker.py`, `log_bridge.py` перенесены в `tools/` (в `experiments/` оставлены тонкие shim-обёртки).
+  - `tools/journal_store.py` (`1 731` → `742` строки): выделены `journal_constants.py`, `steam_voice_packs.py`, `platform_win32.py`, `speech_classifier.py`.
+  - `tools/profile_db.py` (`2 044` → `875` строк): выделены `app_settings.py`, `db_schema.py`, `db_backup.py`, `db_vocab.py`, `kcdlj_archive.py`.
+  - `tools/journal_supervisor.py` (`1 653` → `677` строк): выделены `log_tailer.py`, `ingest_pipeline.py`, `process_guard.py`, `game_lua_sync.py`.
+- **Унификация установщика (`desktop/installer/`)**:
+  - Общий `Invoke-KcdHelper` вынесен в `desktop/installer/maintenance.ps1` и убран из дублей в `install_desktop.ps1` / `uninstall_desktop.ps1`.
+- **Проверки и сборка `0.9.3`**:
+  - Изолированный `pytest`: **163 passed, 5 deselected** (`KCDLJ_STRICT_TEST_ISOLATION=1`).
+  - Конвейер `scripts/prepare_release.ps1` (`VERIFIED`): `KCD2_Language_Journal_0.9.3.zip` (SHA-256 `d2c4c9c326c6b3d6a2858f33f4e2f09ec89e9e96eacd6fee896dd1ad82200e8c`), `KCD2_Language_Journal_0.9.3-sources.zip` (SHA-256 `e8941e7f70ab855c551e04388a7a6d2c8de6a89c348eafa704ee11a308765f76`), `verify_public_beta.ps1` (**PUBLIC_BETA_VERIFICATION_OK**, A–E).
+
 ## Кандидат onedir 0.9.2-beta (26.11.2026 — готов к приёмке владельцем)
 
 - **Финальный релизный пакет и исходники**:
