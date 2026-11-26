@@ -1,21 +1,13 @@
 """Profiles, voices, dependencies, Steam integration, typography, locale, and overlay controls mixin."""
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-import re
-import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -23,41 +15,23 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLineEdit,
-    QListWidget,
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
-    QSpinBox,
     QTextEdit,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from conversation_grouping import (
-    build_conversation_groups,
-    character_id,
-    collapse_consecutive_choices,
-    conversation_character,
-    localized_character_names,
-)
 from install_diagnostics import scaleform_installed
 from journal_store import (
-    ALL_16_LANGS,
-    HISTORY_PATH,
-    VOCAB_PATH,
     VOICE_DEPOT_IDS,
-    VOICE_LANG_FOLDERS,
     clear_app_audio_cache,
     copy_text_to_windows_clipboard,
     get_active_game_voice_lang,
-    get_voice_pack_status,
     remove_voice_pack,
 )
 from profile_db import (
-    JournalDatabase,
     get_default_data_dir,
     load_capture_settings,
     locate_kcd2_game_dir,
@@ -75,13 +49,13 @@ from steam_launch import (
 try:
     from constants import ROOT, TEXT_LANGS
     from i18n import resolve_ui_locale, tr as ui_tr
-    from widgets import DARK_QSS, KcdModalDialog
-    from process_ipc import _effective_ui_mode as _effective_ui_mode_fn, _independent_process_env, _spawn_detached_supervisor
+    from widgets import KcdModalDialog
+    from process_ipc import _effective_ui_mode as _effective_ui_mode_fn
 except ImportError:
     from desktop.constants import ROOT, TEXT_LANGS
     from desktop.i18n import resolve_ui_locale, tr as ui_tr
-    from desktop.widgets import DARK_QSS, KcdModalDialog
-    from desktop.process_ipc import _effective_ui_mode as _effective_ui_mode_fn, _independent_process_env, _spawn_detached_supervisor
+    from desktop.widgets import KcdModalDialog
+    from desktop.process_ipc import _effective_ui_mode as _effective_ui_mode_fn
 
 
 class SettingsAndSteamMixin:
