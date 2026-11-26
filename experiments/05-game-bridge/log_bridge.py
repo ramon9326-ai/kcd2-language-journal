@@ -11,11 +11,12 @@ if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
 
 _TARGET = _TOOLS / "log_bridge.py"
-_SPEC = importlib.util.spec_from_file_location("_tools_log_bridge", _TARGET)
+_SPEC = importlib.util.spec_from_file_location("log_bridge", _TARGET)
 _MOD = importlib.util.module_from_spec(_SPEC)
 assert _SPEC and _SPEC.loader
+sys.modules[__name__] = _MOD
+sys.modules["log_bridge"] = _MOD
 _SPEC.loader.exec_module(_MOD)
-globals().update({k: v for k, v in _MOD.__dict__.items() if k not in {"__name__", "__file__", "__spec__", "__loader__"}})
 
 if __name__ == "__main__":
     raise SystemExit(_MOD.main())
