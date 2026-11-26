@@ -22,11 +22,8 @@ from pathlib import Path
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 TOOLS_DIR = ROOT / "tools"
-BRIDGE_DIR = ROOT / "experiments" / "05-game-bridge"
-WORKER_DIR = ROOT / "experiments" / "04-player-controls"
-for p in (TOOLS_DIR, BRIDGE_DIR, WORKER_DIR):
-    if str(p) not in sys.path:
-        sys.path.insert(0, str(p))
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
 import log_bridge  # noqa: E402
 from journal_store import (  # noqa: E402
@@ -46,7 +43,7 @@ from capture_trace import TRACE_DIR, emit as trace_capture  # noqa: E402
 
 KCD_LOG_DEFAULT = GAME_DEFAULT / "kcd.log"
 PID_FILE_DEFAULT = STORAGE_DIR / "supervisor.pid"
-WORKER_DEFAULT = WORKER_DIR / "audio_worker.py"
+WORKER_DEFAULT = TOOLS_DIR / "audio_worker.py"
 SUPERVISOR_LOG_DEFAULT = STORAGE_DIR / "supervisor.log"
 
 

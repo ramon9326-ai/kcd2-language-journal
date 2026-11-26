@@ -40,7 +40,7 @@ def test_strict_supervisor_and_audio_worker_reject_invalid_game(isolated_dir):
                KCDLJ_DATA_DIR=str(isolated_dir / 'data'))
     for script, args in [
         (ROOT / 'tools' / 'journal_supervisor.py', ['--data-dir', str(isolated_dir / 'data')]),
-        (ROOT / 'experiments' / '04-player-controls' / 'audio_worker.py', []),
+        (ROOT / 'tools' / 'audio_worker.py', []),
     ]:
         result = subprocess.run([sys.executable, str(script), *args], input='', text=True,
                                 capture_output=True, env=env, timeout=20)
@@ -68,7 +68,7 @@ def test_strict_audio_worker_accepts_fake_game(isolated_dir):
     env = os.environ.copy()
     env.update(KCDLJ_STRICT_TEST_ISOLATION='1', KCD2_GAME_DIR=str(game),
                PYTHONIOENCODING='utf-8')
-    result = subprocess.run([sys.executable, str(ROOT / 'experiments' / '04-player-controls' / 'audio_worker.py')],
+    result = subprocess.run([sys.executable, str(ROOT / 'tools' / 'audio_worker.py')],
                             input='{"command":"quit"}\n', text=True, capture_output=True,
                             env=env, timeout=20)
     assert result.returncode == 0, result.stderr

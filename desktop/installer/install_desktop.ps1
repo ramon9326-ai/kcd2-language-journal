@@ -384,22 +384,6 @@ if ($useFrozenExe) {
         Get-ChildItem -LiteralPath $assetsSrc -File | Copy-Item -Destination $assetsDst -Force
     }
 
-    $workerSrc = Join-Path $bundleRoot 'experiments\04-player-controls'
-    $workerDst = Join-Path $InstallDir 'experiments\04-player-controls'
-    New-Item -ItemType Directory -Path $workerDst -Force | Out-Null
-    foreach ($f in @('audio_worker.py', 'audio_probe.py')) {
-        $fp = Join-Path $workerSrc $f
-        if (Test-Path -LiteralPath $fp) {
-            Copy-Item -LiteralPath $fp -Destination (Join-Path $workerDst $f) -Force
-        }
-    }
-    $bridgeSrc = Join-Path $bundleRoot 'experiments\05-game-bridge\log_bridge.py'
-    if (Test-Path -LiteralPath $bridgeSrc) {
-        $bridgeDst = Join-Path $InstallDir 'experiments\05-game-bridge'
-        New-Item -ItemType Directory -Path $bridgeDst -Force | Out-Null
-        Copy-Item -LiteralPath $bridgeSrc -Destination (Join-Path $bridgeDst 'log_bridge.py') -Force
-    }
-
     Get-ChildItem -LiteralPath $InstallDir -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 
     $vbsPath = Join-Path $InstallDir 'Launch_Desktop.vbs'

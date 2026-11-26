@@ -24,8 +24,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(ROOT / "tools"))
-if str(ROOT / "experiments" / "05-game-bridge") not in sys.path:
-    sys.path.insert(0, str(ROOT / "experiments" / "05-game-bridge"))
 
 from tests.test_p1_journal_ui import (
     AS2Function,
@@ -37,7 +35,7 @@ from tests.test_p1_journal_ui import (
 )
 
 BUILD_SCRIPT = ROOT / "experiments" / "08-core-dialogue-slice" / "build_p1_journal.py"
-WORKER_SCRIPT = ROOT / "experiments" / "04-player-controls" / "audio_worker.py"
+WORKER_SCRIPT = ROOT / "tools" / "audio_worker.py"
 DEFAULT_KCD2_LOC = Path(r"D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2\Localization")
 
 LANG_CODE_TO_WORKER = {

@@ -94,7 +94,7 @@ from PySide6.QtWidgets import (
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 TOOLS_DIR = ROOT / "tools"
-WORKER_PATH = ROOT / "experiments" / "04-player-controls" / "audio_worker.py"
+WORKER_PATH = TOOLS_DIR / "audio_worker.py"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
@@ -5368,7 +5368,7 @@ def main() -> int:
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")
     if "--audio-worker" in argv:
-        worker_dir = Path(getattr(sys, "_MEIPASS", ROOT)) / "experiments" / "04-player-controls"
+        worker_dir = Path(getattr(sys, "_MEIPASS", ROOT)) / "tools"
         if not worker_dir.is_dir():
             worker_dir = WORKER_PATH.parent
         if str(worker_dir) not in sys.path:
