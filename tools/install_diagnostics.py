@@ -343,10 +343,15 @@ def check_dependencies(game_dir: Path | str | None, bundle_dir: Path | None = No
 
 
 def ensure_soundframework_speaklog(game_dir: Path | str) -> dict:
-    """Safely enable SpeakLog=* in an existing KCD2_SoundFramework.ini after creating a .lj_bak backup."""
-    ini_path = Path(game_dir) / "Bin" / "Win64MasterMasterSteamPGO" / "KCD2_SoundFramework.ini"
+    """Safely enable SpeakLog=* in KCD2_SoundFramework.ini (creating it if ASI is present)."""
+    bin_dir = Path(game_dir) / "Bin" / "Win64MasterMasterSteamPGO"
+    ini_path = bin_dir / "KCD2_SoundFramework.ini"
     if not ini_path.is_file():
-        return {"ok": False, "reason": "ini_missing", "path": str(ini_path)}
+        asi_path = bin_dir / "KCD2_SoundFramework.asi"
+        if not asi_path.is_file():
+            return {"ok": False, "reason": "ini_missing", "path": str(ini_path)}
+        ini_path.write_text("[Debug]\nSpeakLog=*\n", encoding="utf-8")
+        return {"ok": True, "changed": True, "created": True, "speaklog": "*", "path": str(ini_path)}
 
     cur_val = _parse_speaklog_setting(ini_path)
     if cur_val:

@@ -215,7 +215,7 @@ class UiBuildersMixin:
             self.cmb_conv_follow.setCurrentIndex(fm_idx)
         self.cmb_conv_follow.currentIndexChanged.connect(self._on_conv_follow_changed)
         from PySide6.QtWidgets import QCheckBox as _QCheckBox
-        self.chk_conv_autoplay = _QCheckBox("🔊")
+        self.chk_conv_autoplay = _QCheckBox("🔊 Автоплей ↑")
         self.chk_conv_autoplay.setChecked(False)
         self.chk_conv_autoplay.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.chk_conv_autoplay.setToolTip(

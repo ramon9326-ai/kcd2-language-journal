@@ -166,7 +166,13 @@ def _find_installed_binary(install_dir: Path) -> Path | None:
 
 def _bundle_dir() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+        exe_dir = Path(sys.executable).resolve().parent
+        if (exe_dir / "install_desktop.ps1").is_file() or (exe_dir / "maintenance.ps1").is_file():
+            return exe_dir
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass)
+        return exe_dir
     return Path(__file__).resolve().parent / "installer"
 
 

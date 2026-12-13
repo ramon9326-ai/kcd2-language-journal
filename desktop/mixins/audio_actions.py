@@ -19,11 +19,11 @@ class AudioActionsMixin:
         elif st == "paused":
             self.audio.submit({"command": "resume"}, tag="control")
             self.audio.last_status["state"] = "playing"
-            self.btn_pause.setText(self._tr("btn_pause"))
+            self.btn_pause.setText(self._tr("btn_resume"))
         elif st in ("ready", "ended") and self.audio.proc is not None and self.audio.proc.poll() is None:
             self.audio.submit({"command": "play"}, tag="control")
             self.audio.last_status["state"] = "playing"
-            self.btn_pause.setText(self._tr("btn_pause"))
+            self.btn_pause.setText(self._tr("btn_resume"))
         elif self._last_played_code:
             if getattr(self, "_last_play_from_vocab", False) and self.selected_vocab_card:
                 self._play_vocab_code(self._last_played_code)
@@ -37,7 +37,7 @@ class AudioActionsMixin:
         dur = float(self.audio.last_status.get("duration_seconds", 0.0) or 0.0)
         self.audio.last_status["state"] = "ready" if dur > 0.0 else "empty"
         self.audio.last_status["position_seconds"] = 0.0
-        self.btn_pause.setText(self._tr("btn_pause"))
+        self.btn_pause.setText(self._tr("btn_resume"))
         self.slider.setValue(0)
         self.lbl_pos.setText(f"0.0s / {dur:.1f}s")
 
@@ -127,7 +127,7 @@ class AudioActionsMixin:
         prev_state = getattr(self, "_prev_audio_state", None)
         self._prev_audio_state = cur_state
         self.lbl_pos.setText(f"{pos:.1f}s / {dur:.1f}s")
-        self.btn_pause.setText(self._tr("btn_resume") if cur_state == "paused" else self._tr("btn_pause"))
+        self.btn_pause.setText(self._tr("btn_pause") if cur_state == "playing" else self._tr("btn_resume"))
         self.slider.set_state(dur, self.ab_start_s, self.ab_end_s, self.ab_loop)
         if not self.seeking_drag and dur > 0:
             self.slider.setValue(min(1000, int((pos / dur) * 1000)))

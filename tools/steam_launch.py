@@ -229,6 +229,7 @@ def build_wrapper_script(
             "@echo off\r\n"
             "setlocal EnableExtensions\r\n"
             "chcp 65001 >nul 2>&1\r\n"
+            "echo [KCD2 Language Journal] Starting Language Journal and Kingdom Come: Deliverance II...\r\n"
             f'set "KCDLJ_TARGET={escaped_target}"\r\n'
             'if exist "%KCDLJ_TARGET%" (\r\n'
             f"{launch_stmt}"
@@ -483,6 +484,8 @@ def is_steam_running() -> bool:
                 ["tasklist", "/FI", "IMAGENAME eq steam.exe", "/NH"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=4,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )

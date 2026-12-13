@@ -351,7 +351,11 @@ class SettingsAndSteamMixin:
                 fl["status"] not in ("up_to_date", "installed")
                 or jb["status"] not in ("up_to_date", "installed")
             )
-            need_speaklog = bool(g["valid"]) and (si["status"] == "speaklog_disabled")
+            sf_present = str(deps.get("sound_framework", {}).get("status") or "").startswith("present")
+            need_speaklog = bool(g["valid"]) and (
+                si["status"] == "speaklog_disabled"
+                or (si["status"] == "missing" and sf_present)
+            )
 
             if hasattr(self, "btn_dep_download"):
                 self.btn_dep_download.setVisible(need_download)

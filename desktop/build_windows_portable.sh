@@ -35,6 +35,7 @@ echo "[1/5] Compiling open-source Windows launcher (KCD2LanguageJournalDesktop.e
   "$SCRIPT_DIR/launcher_win.c" \
   -lshell32 \
   -o "$APP_DIR/KCD2LanguageJournalDesktop.exe"
+rm -f "$APP_DIR/KCD2LanguageJournalDesktop.pdb"
 
 echo "[2/5] Copying CPython 3.12 runtime (no base_library.zip) ..."
 for f in python312.dll python3.dll vcruntime140.dll vcruntime140_1.dll; do
@@ -84,7 +85,8 @@ mkdir -p "$PYSIDE_DST/plugins/platforms" "$PYSIDE_DST/plugins/styles"
 for f in __init__.py _config.py _git_pyside_version.py py.typed \
          pyside6.abi3.dll Qt6Core.dll Qt6Gui.dll Qt6Widgets.dll Qt6Network.dll \
          QtCore.pyd QtGui.pyd QtWidgets.pyd QtNetwork.pyd \
-         VCRUNTIME140.dll VCRUNTIME140_1.dll MSVCP140.dll MSVCP140_1.dll MSVCP140_2.dll; do
+         vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_1.dll msvcp140_2.dll \
+         concrt140.dll vccorlib140.dll opengl32sw.dll; do
   if [ -f "$PYSIDE_SRC/$f" ]; then
     cp -f "$PYSIDE_SRC/$f" "$PYSIDE_DST/"
   fi
@@ -109,11 +111,7 @@ fi
 echo "[4/5] Staging desktop app, tools, locales, and game components ..."
 mkdir -p "$INTERNAL_DIR/desktop/mixins" "$INTERNAL_DIR/desktop/assets" "$INTERNAL_DIR/tools" "$INTERNAL_DIR/locales" "$INTERNAL_DIR/game_components"
 
-for f in __init__.py app.py audio_controller.py constants.py i18n.py installer_gui.py overlay_controller.py process_ipc.py; do
-  if [ -f "$SCRIPT_DIR/$f" ]; then
-    cp -f "$SCRIPT_DIR/$f" "$INTERNAL_DIR/desktop/"
-  fi
-done
+cp -f "$SCRIPT_DIR"/*.py "$INTERNAL_DIR/desktop/"
 rsync -a --exclude='__pycache__' --exclude='*.pyc' "$SCRIPT_DIR/mixins/" "$INTERNAL_DIR/desktop/mixins/"
 rsync -a "$SCRIPT_DIR/assets/" "$INTERNAL_DIR/desktop/assets/"
 cp -f "$PROJECT_ROOT"/tools/*.py "$INTERNAL_DIR/tools/"
@@ -148,6 +146,7 @@ import os
 import sys
 
 _internal_dir = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
 sys.frozen = True
 sys._MEIPASS = _internal_dir
 for _p in (_internal_dir, os.path.join(_internal_dir, "desktop"), os.path.join(_internal_dir, "tools")):
@@ -155,8 +154,27 @@ for _p in (_internal_dir, os.path.join(_internal_dir, "desktop"), os.path.join(_
         sys.path.insert(0, _p)
 EOF
 
-echo "[5/5] Copying Windows installer scripts ..."
-cp -a "$SCRIPT_DIR/installer/." "$APP_DIR/"
+echo "[5/5] Copying Windows installer scripts, BAT wrappers, and docs ..."
+for f in install_desktop.ps1 maintenance.ps1 uninstall_desktop.ps1; do
+  if [ -f "$SCRIPT_DIR/installer/$f" ]; then
+    cp -f "$SCRIPT_DIR/installer/$f" "$APP_DIR/"
+  fi
+done
+
+printf '@echo off\r\nchcp 65001 >nul\r\ntaskkill /F /IM KCD2LanguageJournalDesktop.exe >nul 2>&1\r\nstart "" "%%~dp0KCD2LanguageJournalDesktop.exe" --installer-gui\r\n' > "$APP_DIR/Install_KCD2_Language_Journal.bat"
+printf '@echo off\r\nchcp 65001 >nul\r\npowershell -NoProfile -ExecutionPolicy Bypass -File "%%~dp0uninstall_desktop.ps1"\r\npause\r\n' > "$APP_DIR/Uninstall_KCD2_Language_Journal.bat"
+
+for doc in README_BETA.md THIRD_PARTY_LICENSES.md; do
+  if [ -f "$SCRIPT_DIR/release_docs/$doc" ]; then
+    cp -f "$SCRIPT_DIR/release_docs/$doc" "$APP_DIR/"
+  fi
+done
+if [ -f "$PROJECT_ROOT/docs/INDEPENDENT_TESTERS_RU_EN.md" ]; then
+  cp -f "$PROJECT_ROOT/docs/INDEPENDENT_TESTERS_RU_EN.md" "$APP_DIR/"
+fi
+if [ -d "$SCRIPT_DIR/release_docs/licenses" ]; then
+  rsync -a "$SCRIPT_DIR/release_docs/licenses/" "$APP_DIR/licenses/"
+fi
 
 # Sanity check: ensure zero nested zip archives exist
 NESTED_ZIPS="$(find "$APP_DIR" -iname '*.zip')"

@@ -48,6 +48,7 @@ class VocabTabMixin:
         self._autoplay_last_seq = int(ev.get("sequence_in_profile") or 0)
         self._autoplay_waiting_for_next = False
         ctx = self.db.get_active_context()
+        self._ensure_event_in_records_jsonl(ev, ctx)
         self.lbl_pos.setText(self._tr("loading_voice"))
         self.btn_pause.setText(self._tr("btn_pause"))
         self.audio.submit(

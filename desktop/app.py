@@ -352,6 +352,16 @@ class MainWindow(
         top_bar.addWidget(self.btn_supervisor)
         top_bar.addWidget(self.btn_hud)
         top_bar.addWidget(self.btn_steam_hook)
+        self.btn_close_app = QPushButton("✕")
+        self.btn_close_app.setFixedSize(36, 36)
+        self.btn_close_app.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_close_app.setToolTip("Скрыть оверлей (в режиме окна — закрыть) / Hide overlay (or close window)")
+        self.btn_close_app.setStyleSheet(
+            "QPushButton { background-color: #3a1f1f; color: #f5b8b8; border: 1px solid #8a4444; font-weight: bold; font-size: 15px; }"
+            "QPushButton:hover { background-color: #662929; border-color: #e68282; color: #ffffff; }"
+        )
+        self.btn_close_app.clicked.connect(self._on_close_btn_clicked)
+        top_bar.addWidget(self.btn_close_app)
         root_lay.addLayout(top_bar)
 
         self.tabs = QTabWidget()
@@ -732,6 +742,38 @@ class MainWindow(
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         QTimer.singleShot(0, self._sync_more_tabs_btn)
+
+    def _ensure_event_in_records_jsonl(self, ev: dict, ctx: dict) -> None:
+        uid = str(ev.get("event_uid") or "")
+        if not uid:
+            return
+        try:
+            if self.records_jsonl.is_file():
+                raw = self.records_jsonl.read_text(encoding="utf-8", errors="replace")
+                if f'"{uid}"' in raw:
+                    return
+            row = {
+                "sequence_in_log": ev["sequence_in_profile"],
+                "sequence_in_profile": ev["sequence_in_profile"],
+                "event_uid": uid,
+                "profile_id": ev.get("profile_id") or ctx.get("profile_id", ""),
+                "playthrough_id": ev.get("playthrough_id") or ctx.get("playthrough_id", ""),
+                "voice_path": ev.get("voice_path", ""),
+                "text_key": ev.get("text_key", ""),
+                "translations": ev.get("translations", {}),
+                "voice_candidates": {},
+            }
+            self.records_jsonl.parent.mkdir(parents=True, exist_ok=True)
+            with self.records_jsonl.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def _on_close_btn_clicked(self) -> None:
+        if hasattr(self, "overlay") and getattr(self.overlay, "mode", "desktop") == "overlay":
+            self.overlay.handle_escape()
+        else:
+            self.close()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._shutdown()

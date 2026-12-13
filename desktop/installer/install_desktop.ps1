@@ -759,7 +759,10 @@ if ($useFrozenExe) {
 
 Write-Host "[4/4] Создание ярлыков..."
 $wsh = New-Object -ComObject WScript.Shell
-$iconPath = Join-Path $InstallDir 'desktop\assets\kcd2_journal.ico'
+$iconPath = Join-Path $InstallDir '_internal\desktop\assets\kcd2_journal.ico'
+if (-not (Test-Path -LiteralPath $iconPath)) {
+    $iconPath = Join-Path $InstallDir 'desktop\assets\kcd2_journal.ico'
+}
 $createdShortcuts = @()
 if ($CreateDesktopShortcut -and $DesktopDir) {
     New-Item -ItemType Directory -Path $DesktopDir -Force | Out-Null

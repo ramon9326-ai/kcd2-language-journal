@@ -1,5 +1,5 @@
 # Single release version used by the installer and release builders.
-$KcdReleaseVersion = '0.9.4-beta'
+$KcdReleaseVersion = '0.9.5.1'
 
 function Get-KcdPinnedSndfileHash {
     param([Parameter(Mandatory=$true)][string]$ChecksumFile)

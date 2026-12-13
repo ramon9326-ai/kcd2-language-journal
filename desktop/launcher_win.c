@@ -46,9 +46,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
 
     SetEnvironmentVariableW(L"PYTHONHOME", internal_dir);
     SetEnvironmentVariableW(L"PYTHONUTF8", L"1");
-    SetDllDirectoryW(internal_dir);
+    SetEnvironmentVariableW(L"PYTHONDONTWRITEBYTECODE", L"1");
 
-    HMODULE py_mod = LoadLibraryW(python_dll);
+    HMODULE py_mod = LoadLibraryExW(python_dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!py_mod) {
         show_err(L"Failed to load _internal\\python312.dll.");
         return 1;
@@ -67,8 +67,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
         return 1;
     }
 
-    /* new_argv: [exe_path, "-X", "utf8", app_py, orig_argv[1]...] */
-    int new_argc = orig_argc + 3;
+    /* new_argv: [exe_path, "-B", "-X", "utf8", app_py, orig_argv[1]...] */
+    int new_argc = orig_argc + 4;
     wchar_t **new_argv = (wchar_t **)calloc((size_t)new_argc + 1, sizeof(wchar_t *));
     if (!new_argv) {
         LocalFree(orig_argv);
@@ -76,11 +76,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
     }
 
     new_argv[0] = exe_path;
-    new_argv[1] = L"-X";
-    new_argv[2] = L"utf8";
-    new_argv[3] = app_py;
+    new_argv[1] = L"-B";
+    new_argv[2] = L"-X";
+    new_argv[3] = L"utf8";
+    new_argv[4] = app_py;
     for (int i = 1; i < orig_argc; ++i) {
-        new_argv[i + 3] = orig_argv[i];
+        new_argv[i + 4] = orig_argv[i];
     }
 
     int rc = py_main(new_argc, new_argv);
