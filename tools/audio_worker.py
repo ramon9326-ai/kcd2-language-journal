@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Experimental local JSONL-controlled Windows voice player; stdin/stdout only."""
+"""Local JSONL-controlled cross-platform voice player (winmm on Windows, QtMultimedia/null on Linux); stdin/stdout only."""
 from array import array
 import ctypes as c
 import io
 import json
 import math
+import os
 import sys
+import threading
+import time
 import wave
 import zipfile
 from collections import OrderedDict
@@ -58,9 +61,132 @@ def winmm():
     return lib
 
 
+class _PASampleSpec(c.Structure):
+    _fields_ = [('format', c.c_int), ('rate', c.c_uint32), ('channels', c.c_uint8)]
+
+
+def _load_pulse_simple():
+    try:
+        lib = c.CDLL('libpulse-simple.so.0')
+        lib.pa_simple_new.argtypes = [
+            c.c_char_p, c.c_char_p, c.c_int, c.c_char_p, c.c_char_p,
+            c.POINTER(_PASampleSpec), c.c_void_p, c.c_void_p, c.POINTER(c.c_int),
+        ]
+        lib.pa_simple_new.restype = c.c_void_p
+        lib.pa_simple_write.argtypes = [c.c_void_p, c.c_void_p, c.c_size_t, c.POINTER(c.c_int)]
+        lib.pa_simple_write.restype = c.c_int
+        lib.pa_simple_drain.argtypes = [c.c_void_p, c.POINTER(c.c_int)]
+        lib.pa_simple_drain.restype = c.c_int
+        lib.pa_simple_flush.argtypes = [c.c_void_p, c.POINTER(c.c_int)]
+        lib.pa_simple_flush.restype = c.c_int
+        lib.pa_simple_free.argtypes = [c.c_void_p]
+        lib.pa_simple_free.restype = None
+        return lib
+    except OSError:
+        return None
+
+
+class _LinuxHeaderStub:
+    """Thread-driven PulseAudio/PipeWire playback stream for Linux (with headless fallback)."""
+
+    def __init__(self, data: bytes, total_frames: int, rate: int, channels: int, paused: bool = False) -> None:
+        self.flags = 0
+        self.data = data
+        self.total_frames = max(0, int(total_frames))
+        self.rate = max(1, int(rate))
+        self.channels = max(1, int(channels))
+        self._align = self.channels * 2
+        self._stop_ev = threading.Event()
+        self._pause_ev = threading.Event()
+        if not paused:
+            self._pause_ev.set()
+        self._played_frames = 0
+        self._lock = threading.Lock()
+        self._start_mono = time.monotonic()
+        self._paused_at: float | None = self._start_mono if paused else None
+        self._paused_total = 0.0
+        self._pa_lib = _load_pulse_simple()
+        self._pa_handle = None
+        self._use_null = True
+
+        if self._pa_lib is not None and not os.environ.get('PYTEST_CURRENT_TEST'):
+            spec = _PASampleSpec(3, self.rate, self.channels)  # PA_SAMPLE_S16LE = 3, PLAYBACK = 1
+            err = c.c_int(0)
+            handle = self._pa_lib.pa_simple_new(
+                None, b'KCD2LanguageJournal', 1, None, b'Voice',
+                c.byref(spec), None, None, c.byref(err),
+            )
+            if handle:
+                self._pa_handle = handle
+                self._use_null = False
+                self._thread = threading.Thread(target=self._pump_pulse, daemon=True)
+                self._thread.start()
+
+    def _pump_pulse(self) -> None:
+        lib = self._pa_lib
+        handle = self._pa_handle
+        chunk_bytes = max(1, int(self.rate * 0.02)) * self._align  # 20 ms chunks
+        offset = 0
+        total_bytes = len(self.data)
+        err = c.c_int(0)
+        try:
+            while offset < total_bytes and not self._stop_ev.is_set():
+                if not self._pause_ev.is_set():
+                    self._pause_ev.wait(0.05)
+                    continue
+                chunk = self.data[offset:offset + chunk_bytes]
+                if not chunk:
+                    break
+                rc = lib.pa_simple_write(handle, chunk, len(chunk), c.byref(err))
+                if rc < 0:
+                    break
+                offset += len(chunk)
+                with self._lock:
+                    self._played_frames = min(self.total_frames, offset // self._align)
+            if not self._stop_ev.is_set() and offset >= total_bytes:
+                lib.pa_simple_drain(handle, c.byref(err))
+                with self._lock:
+                    self._played_frames = self.total_frames
+                self.flags |= 1
+        finally:
+            if self._stop_ev.is_set():
+                lib.pa_simple_flush(handle, c.byref(err))
+            lib.pa_simple_free(handle)
+            self._pa_handle = None
+
+    def pause(self) -> None:
+        self._pause_ev.clear()
+        if self._paused_at is None:
+            self._paused_at = time.monotonic()
+
+    def resume(self) -> None:
+        if self._paused_at is not None:
+            self._paused_total += time.monotonic() - self._paused_at
+            self._paused_at = None
+        self._pause_ev.set()
+
+    def stop(self) -> None:
+        self._stop_ev.set()
+        self._pause_ev.set()
+
+    def played_frames(self) -> int:
+        if self.flags & 1:
+            return self.total_frames
+        if not self._use_null:
+            with self._lock:
+                return self._played_frames
+        now = self._paused_at if self._paused_at is not None else time.monotonic()
+        elapsed = max(0.0, now - self._start_mono - self._paused_total)
+        played = int(elapsed * self.rate)
+        if self.total_frames > 0 and played >= self.total_frames:
+            self.flags |= 1
+            return self.total_frames
+        return played
+
+
 class Player:
     def __init__(self):
-        self.lib = winmm()
+        self.lib = winmm() if os.name == 'nt' else None
         self.handle = HANDLE()
         self.header = None
         self.prepared = False
@@ -81,11 +207,19 @@ class Player:
         self.loop_all = False
 
     def call(self, name, *args):
+        if self.lib is None:
+            return 0
         result = getattr(self.lib, name)(*args)
         if result:
             raise OSError(f'{name} failed (MMRESULT {result})')
 
     def reset_stream(self):
+        if self.lib is None:
+            if isinstance(self.header, _LinuxHeaderStub):
+                self.header.stop()
+            self.header = self.buffer = None
+            self.prepared = False
+            return
         if self.handle.value and (self.prepared or self.header):
             self.call('waveOutReset', self.handle)
             if self.prepared:
@@ -94,6 +228,10 @@ class Player:
         self.header = self.buffer = None
 
     def close_device(self):
+        if self.lib is None:
+            self.reset_stream()
+            self.handle = HANDLE()
+            return
         if self.handle.value:
             self.reset_stream()
             self.call('waveOutClose', self.handle)
@@ -378,10 +516,18 @@ class Player:
         if self.cursor >= self.total:
             self.cursor = 0
         align = self.channels * 2
+        data = self.pcm[self.cursor * align:]
+        if self.lib is None:
+            remaining_frames = max(0, self.total - self.cursor)
+            stub = _LinuxHeaderStub(data, remaining_frames, self.rate, self.channels, paused=paused)
+            self.header = stub
+            self.handle = HANDLE(1)
+            self.state = 'paused' if paused else 'playing'
+            return
+
         fmt = WaveFormat(1, self.channels, self.rate, self.rate * align, align, 16, 0)
         try:
             self.call('waveOutOpen', c.byref(self.handle), 0xffffffff, c.byref(fmt), 0, 0, 0)
-            data = self.pcm[self.cursor * align:]
             self.buffer = c.create_string_buffer(data)
             self.header = WaveHeader(c.cast(self.buffer, c.c_void_p), len(data), 0, 0, 0, 0, None, 0)
             self.call('waveOutPrepareHeader', self.handle, c.byref(self.header), c.sizeof(self.header))
@@ -398,6 +544,12 @@ class Player:
     def position(self):
         if not self.handle.value or not self.header:
             return self.cursor
+        if self.lib is None and isinstance(self.header, _LinuxHeaderStub):
+            played = self.header.played_frames()
+            if self.header.flags & 1:
+                self.state = 'ended'
+                return self.total
+            return min(self.total, self.cursor + played)
         if self.header and self.header.flags & 1:
             self.state = 'ended'
             return self.total
@@ -475,11 +627,19 @@ class Player:
         elif cmd == 'pause':
             if self.state != 'playing' or self.position() >= self.total:
                 raise ValueError('Recording is not playing')
-            self.call('waveOutPause', self.handle); self.state = 'paused'
+            if self.lib is None and isinstance(self.header, _LinuxHeaderStub):
+                self.header.pause()
+            else:
+                self.call('waveOutPause', self.handle)
+            self.state = 'paused'
         elif cmd == 'resume':
             if self.state != 'paused':
                 raise ValueError('Recording is not paused')
-            self.call('waveOutRestart', self.handle); self.state = 'playing'
+            if self.lib is None and isinstance(self.header, _LinuxHeaderStub):
+                self.header.resume()
+            else:
+                self.call('waveOutRestart', self.handle)
+            self.state = 'playing'
         elif cmd == 'stop':
             self.close_device(); self.cursor = 0; self.state = 'ready' if self.pcm is not None else 'empty'
         elif cmd == 'seek':

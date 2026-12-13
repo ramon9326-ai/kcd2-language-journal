@@ -134,6 +134,8 @@ class SchemaMixin:
             vocab_cols = {r["name"] for r in conn.execute("PRAGMA table_info(vocabulary)").fetchall()}
             if "voice_path" not in vocab_cols:
                 conn.execute("ALTER TABLE vocabulary ADD COLUMN voice_path TEXT NOT NULL DEFAULT ''")
+            if "category" not in vocab_cols:
+                conn.execute("ALTER TABLE vocabulary ADD COLUMN category TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 """UPDATE vocabulary
                    SET voice_path = COALESCE(

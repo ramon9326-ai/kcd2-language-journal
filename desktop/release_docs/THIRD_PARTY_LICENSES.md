@@ -1,4 +1,4 @@
-# Third-party notices · KCD2 Language Journal 0.9.2-beta
+# Third-party notices · KCD2 Language Journal {{KCDLJ_VERSION}}
 
 The Journal uses locally installed game resources. The game, its localization PAKs, original recordings, and third-party game mods are obtained separately. The archived Windows app contains third-party runtime libraries.
 
@@ -12,7 +12,7 @@ The Journal uses locally installed game resources. The game, its localization PA
 - **Python 3.14.10** — PSF-2.0 and incorporated component notices (`licenses/CPython-LICENSE.txt`). [CPython source](https://github.com/python/cpython/tree/v3.14.10)
 - **Qt 6.12.0** (`Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Network.dll`, `Qt6Widgets.dll`, platform/style plugins) and **PySide6 Essentials 6.12.0 / Shiboken 6.12.0** — available under **LGPL-3.0** (and GPL-3.0) subject to applicable terms (`licenses/Qt-LGPL-3.0.txt`, `licenses/Qt-GPL-3.0.txt`, `licenses/PySide6-Essentials/`, `licenses/shiboken6/`). [Qt licensing](https://doc.qt.io/qt-6.12/licensing.html) · [PySide licensing](https://doc.qt.io/qtforpython-6/licenses.html)
 - **Python SoundFile 0.14.0** — BSD-3-Clause (`licenses/soundfile/COPYING`).
-- **Custom `libsndfile_x64.dll`** (`_internal/_soundfile_data/libsndfile_x64.dll`, SHA-256 `c9d7690d959db1e626bbf2fd4db8d2a7a5259b414d14891c74ebee7dbfa9fe29`) — **libsndfile 1.2.2** (LGPL-2.1-or-later, `licenses/libsndfile/libsndfile-1.2.2-COPYING.txt`) statically linked with:
+- **Custom `libsndfile_x64.dll`** (`_internal/_soundfile_data/libsndfile_x64.dll`, SHA-256 `{{LIBSNDFILE_SHA256}}`) — **libsndfile 1.2.2** (LGPL-2.1-or-later, `licenses/libsndfile/libsndfile-1.2.2-COPYING.txt`) statically linked with:
   - **libogg 1.3.5** — BSD-3-Clause (`licenses/libsndfile/libogg-1.3.5-COPYING.txt`)
   - **libvorbis 1.3.7** — BSD-3-Clause (`licenses/libsndfile/libvorbis-1.3.7-COPYING.txt`)
   - **opus 1.5.2** — BSD-3-Clause (`licenses/libsndfile/opus-1.5.2-COPYING.txt`, `opus-1.5.2-LICENSE_PLEASE_READ.txt`)

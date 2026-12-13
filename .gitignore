@@ -10,7 +10,14 @@ __pycache__/
 /desktop/build/
 /desktop/build_onedir/
 /desktop/dist_onedir/
+/desktop/build_linux/
+/desktop/build_wine/
+/desktop/dist_linux/
+/desktop/dist_win/
 /desktop/release/
+/.venv/
+/tools/cache_*
+*.AppImage
 /native_launcher/target/
 /native_sfw_flush/target/
 *.tmp

@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -1177,6 +1178,7 @@ def run_supervisor(
         checkpoint_path=sub_cp_path,
     )
     recent_subtitles: list[tuple[str, str, bool]] = []
+    pending_sub_lines: list[str] = []
     pending_sub_fallbacks: list[dict] = []
 
     def _write_game_dl_status(dl_lang: str, pct: float, gib_txt: str, ctx: dict | None = None) -> None:
@@ -1377,26 +1379,33 @@ def run_supervisor(
                 last_depot_scan = now_m
                 if not isolated_capture and not getattr(sys, "frozen", False):
                     _ensure_journal_bridge_asi()
-                cur_ctx = db.get_active_context()
-                if (
-                    cur_ctx["profile_id"],
-                    cur_ctx["playthrough_id"],
-                    cur_ctx.get("history_generation", 1),
-                ) != (
-                    last_ctx["profile_id"],
-                    last_ctx["playthrough_id"],
-                    last_ctx.get("history_generation", 1),
-                ):
-                    last_ctx = cur_ctx
-                    prof_events = db.get_events(cur_ctx["profile_id"], cur_ctx["playthrough_id"])
-                    _write_active_records_jsonl(prof_events, cur_ctx)
-                    _schedule_game_sync()
-                    print(
-                        f"SUPERVISOR_PROFILE_SWITCHED profile={cur_ctx['profile_id']} playthrough={cur_ctx['playthrough_id']} gen={cur_ctx.get('history_generation', 1)}",
-                        flush=True,
-                    )
-                ready_depots = [] if isolated_capture else detect_ready_steam_depots(game_dir=game_dir)
-                dps = [] if isolated_capture else get_depot_download_progress(game_dir=game_dir)
+                try:
+                    cur_ctx = db.get_active_context()
+                    if (
+                        cur_ctx["profile_id"],
+                        cur_ctx["playthrough_id"],
+                        cur_ctx.get("history_generation", 1),
+                    ) != (
+                        last_ctx["profile_id"],
+                        last_ctx["playthrough_id"],
+                        last_ctx.get("history_generation", 1),
+                    ):
+                        last_ctx = cur_ctx
+                        prof_events = db.get_events(cur_ctx["profile_id"], cur_ctx["playthrough_id"])
+                        _write_active_records_jsonl(prof_events, cur_ctx)
+                        _schedule_game_sync()
+                        print(
+                            f"SUPERVISOR_PROFILE_SWITCHED profile={cur_ctx['profile_id']} playthrough={cur_ctx['playthrough_id']} gen={cur_ctx.get('history_generation', 1)}",
+                            flush=True,
+                        )
+                except sqlite3.Error as exc:
+                    print(f"SUPERVISOR_DB_RETRY_DEFERRED label=context err={exc}", flush=True)
+                try:
+                    ready_depots = [] if isolated_capture else detect_ready_steam_depots(game_dir=game_dir)
+                    dps = [] if isolated_capture else get_depot_download_progress(game_dir=game_dir)
+                except OSError:
+                    ready_depots = []
+                    dps = []
                 if dps:
                     dp = dps[0]
                     filled = int(dp["pct"] // 5)
@@ -1448,32 +1457,35 @@ def run_supervisor(
                 voice = ingest_voice_batch(
                     sfw_tailer, store, db, cur_ctx, cfg["record_ambient"], _active_xml_langs,
                 )
-            except OSError as exc:
+            except (OSError, sqlite3.Error) as exc:
                 print(f"SUPERVISOR_SPEAKLOG_RETRY error={exc}", flush=True)
             if voice is not None:
                 done, last_flushed_ctx, t_read_ms, t_parse_ms, t_db_ms = voice
                 if done and (last_flushed_ctx["profile_id"], last_flushed_ctx["playthrough_id"]) == (
                     cur_ctx["profile_id"], cur_ctx["playthrough_id"]
                 ):
-                    for spk_n, sub_t, is_pl in recent_subtitles[-20:]:
-                        db.apply_subtitle_speaker(
-                            spk_n,
-                            sub_t,
-                            is_player=is_pl,
-                            profile_id=last_flushed_ctx["profile_id"],
-                            playthrough_id=last_flushed_ctx["playthrough_id"],
+                    try:
+                        for spk_n, sub_t, is_pl in recent_subtitles[-20:]:
+                            db.apply_subtitle_speaker(
+                                spk_n,
+                                sub_t,
+                                is_player=is_pl,
+                                profile_id=last_flushed_ctx["profile_id"],
+                                playthrough_id=last_flushed_ctx["playthrough_id"],
+                            )
+                        t_exp0 = time.perf_counter()
+                        prof_events = db.get_events(last_flushed_ctx["profile_id"], last_flushed_ctx["playthrough_id"])
+                        _write_active_records_jsonl(prof_events, last_flushed_ctx)
+                        _schedule_game_sync()
+                        t_exp_ms = (time.perf_counter() - t_exp0) * 1000.0
+                        print(
+                            f"SUPERVISOR_INGESTED_SPEAKLOG count={len(done)} total_history={len(store.events)} "
+                            f"profile={last_flushed_ctx['profile_id']} profile_events={len(prof_events)} "
+                            f"read_ms={t_read_ms:.1f} parse_ms={t_parse_ms:.1f} db_ms={t_db_ms:.1f} export_ms={t_exp_ms:.1f}",
+                            flush=True,
                         )
-                    t_exp0 = time.perf_counter()
-                    prof_events = db.get_events(last_flushed_ctx["profile_id"], last_flushed_ctx["playthrough_id"])
-                    _write_active_records_jsonl(prof_events, last_flushed_ctx)
-                    _schedule_game_sync()
-                    t_exp_ms = (time.perf_counter() - t_exp0) * 1000.0
-                    print(
-                        f"SUPERVISOR_INGESTED_SPEAKLOG count={len(done)} total_history={len(store.events)} "
-                        f"profile={last_flushed_ctx['profile_id']} profile_events={len(prof_events)} "
-                        f"read_ms={t_read_ms:.1f} parse_ms={t_parse_ms:.1f} db_ms={t_db_ms:.1f} export_ms={t_exp_ms:.1f}",
-                        flush=True,
-                    )
+                    except sqlite3.Error as exc:
+                        print(f"SUPERVISOR_DB_RETRY_DEFERRED label=speaklog_export err={exc}", flush=True)
 
             # 1b. Ingest player dialogue choice events from lj_dialog_choices.jsonl
             choice_res = None
@@ -1482,74 +1494,93 @@ def run_supervisor(
                 choice_res = ingest_choice_batch(
                     choice_tailer, store, db, cur_ctx, _active_xml_langs,
                 )
-            except OSError as exc:
+            except (OSError, sqlite3.Error) as exc:
                 print(f"SUPERVISOR_CHOICE_RETRY error={exc}", flush=True)
             if choice_res is not None:
                 c_done, _c_rem, last_choice_ctx = choice_res
                 if c_done and last_choice_ctx is not None:
-                    last_ctx = last_choice_ctx
-                    prof_events = db.get_events(last_choice_ctx["profile_id"], last_choice_ctx["playthrough_id"])
-                    _write_active_records_jsonl(prof_events, last_choice_ctx)
-                    _schedule_game_sync()
+                    try:
+                        last_ctx = last_choice_ctx
+                        prof_events = db.get_events(last_choice_ctx["profile_id"], last_choice_ctx["playthrough_id"])
+                        _write_active_records_jsonl(prof_events, last_choice_ctx)
+                        _schedule_game_sync()
+                    except sqlite3.Error as exc:
+                        print(f"SUPERVISOR_DB_RETRY_DEFERRED label=choice_export err={exc}", flush=True)
 
             # 1c. Ingest real NPC speaker names from SetSubtitles (lj_subtitles.jsonl)
-            sub_lines = sub_tailer.poll_lines()
-            if sub_lines:
+            new_sub_lines = sub_tailer.poll_lines()
+            if new_sub_lines:
+                pending_sub_lines.extend(new_sub_lines)
+            if pending_sub_lines:
                 import json as _json
-                cur_ctx = db.get_active_context()
-                sub_updated = 0
-                for sl in sub_lines:
-                    try:
-                        sp_obj = _json.loads(sl)
-                    except ValueError:
-                        continue
-                    if not isinstance(sp_obj, dict):
-                        continue
-                    spk_n = str(sp_obj.get("speaker") or "").strip()
-                    sub_t = str(sp_obj.get("text") or "").strip()
-                    is_pl = bool(sp_obj.get("is_player", False))
-                    if spk_n and sub_t:
-                        spk_resolved = store.resolve_soul_speaker_names(spk_n) or spk_n
-                        recent_subtitles.append((spk_resolved, sub_t, is_pl))
-                        if len(recent_subtitles) > 40:
-                            recent_subtitles.pop(0)
-                        upd = db.apply_subtitle_speaker(
-                            spk_resolved, sub_t, is_player=is_pl,
-                            profile_id=cur_ctx["profile_id"],
-                            playthrough_id=cur_ctx["playthrough_id"],
-                        )
-                        sub_updated += upd
-                        clean_key = sub_t.lstrip("@").strip()
-                        if upd == 0 and clean_key and "_" in clean_key and " " not in clean_key and bool(load_capture_settings(db.db_path.parent).get("subtitle_fallback_enabled", False)):
-                            pending_sub_fallbacks.append({
-                                "mono": time.monotonic(),
-                                "ts": str(sp_obj.get("ts") or ""),
-                                "key": clean_key,
-                                "is_player": is_pl,
-                                "spk_resolved": spk_resolved,
-                                "ctx": dict(cur_ctx),
-                            })
-                        elif upd > 0 and clean_key:
-                            pending_sub_fallbacks[:] = [
-                                p for p in pending_sub_fallbacks
-                                if p["key"].lower() != clean_key.lower()
-                            ]
-                sub_tailer.save_checkpoint()
-                if sub_updated:
-                    last_ctx = cur_ctx
-                    prof_events = db.get_events(cur_ctx["profile_id"], cur_ctx["playthrough_id"])
-                    _write_active_records_jsonl(prof_events, cur_ctx)
-                    _schedule_game_sync()
+                processed_idx = 0
+                try:
+                    cur_ctx = db.get_active_context()
+                    sub_updated = 0
+                    for sl in pending_sub_lines:
+                        try:
+                            sp_obj = _json.loads(sl)
+                        except ValueError:
+                            processed_idx += 1
+                            continue
+                        if not isinstance(sp_obj, dict):
+                            processed_idx += 1
+                            continue
+                        spk_n = str(sp_obj.get("speaker") or "").strip()
+                        sub_t = str(sp_obj.get("text") or "").strip()
+                        is_pl = bool(sp_obj.get("is_player", False))
+                        if spk_n and sub_t:
+                            spk_resolved = store.resolve_soul_speaker_names(spk_n) or spk_n
+                            upd = db.apply_subtitle_speaker(
+                                spk_resolved, sub_t, is_player=is_pl,
+                                profile_id=cur_ctx["profile_id"],
+                                playthrough_id=cur_ctx["playthrough_id"],
+                            )
+                            recent_subtitles.append((spk_resolved, sub_t, is_pl))
+                            if len(recent_subtitles) > 40:
+                                recent_subtitles.pop(0)
+                            sub_updated += upd
+                            clean_key = sub_t.lstrip("@").strip()
+                            if upd == 0 and clean_key and "_" in clean_key and " " not in clean_key and bool(load_capture_settings(db.db_path.parent).get("subtitle_fallback_enabled", False)):
+                                pending_sub_fallbacks.append({
+                                    "mono": time.monotonic(),
+                                    "ts": str(sp_obj.get("ts") or ""),
+                                    "key": clean_key,
+                                    "is_player": is_pl,
+                                    "spk_resolved": spk_resolved,
+                                    "ctx": dict(cur_ctx),
+                                })
+                            elif upd > 0 and clean_key:
+                                pending_sub_fallbacks[:] = [
+                                    p for p in pending_sub_fallbacks
+                                    if p["key"].lower() != clean_key.lower()
+                                ]
+                        processed_idx += 1
+                    pending_sub_lines = pending_sub_lines[processed_idx:]
+                    sub_tailer.save_checkpoint()
+                    if sub_updated:
+                        last_ctx = cur_ctx
+                        prof_events = db.get_events(cur_ctx["profile_id"], cur_ctx["playthrough_id"])
+                        _write_active_records_jsonl(prof_events, cur_ctx)
+                        _schedule_game_sync()
+                except sqlite3.Error as exc:
+                    if processed_idx > 0:
+                        pending_sub_lines = pending_sub_lines[processed_idx:]
+                    print(f"SUPERVISOR_DB_RETRY_DEFERRED label=subtitle remaining={len(pending_sub_lines)} err={exc}", flush=True)
 
             if pending_sub_fallbacks:
-                fb_added = ingest_missed_subtitle_fallbacks(
-                    pending_sub_fallbacks, store, db, _active_xml_langs,
-                )
-                if fb_added:
-                    cur_ctx = db.get_active_context()
-                    last_ctx = cur_ctx
-                    prof_events = db.get_events(cur_ctx["profile_id"], cur_ctx["playthrough_id"])
-                    _write_active_records_jsonl(prof_events, cur_ctx)
+                try:
+                    fb_added = ingest_missed_subtitle_fallbacks(
+                        pending_sub_fallbacks, store, db, _active_xml_langs,
+                    )
+                    if fb_added:
+                        cur_ctx = db.get_active_context()
+                        last_ctx = cur_ctx
+                        prof_events = db.get_events(cur_ctx["profile_id"], cur_ctx["playthrough_id"])
+                        _write_active_records_jsonl(prof_events, cur_ctx)
+                        _schedule_game_sync()
+                except sqlite3.Error as exc:
+                    print(f"SUPERVISOR_DB_RETRY_DEFERRED label=subtitle_fallback err={exc}", flush=True)
                     _schedule_game_sync()
 
             # 2. Dispatch UI / audio / clipboard / vocabulary markers from kcd.log

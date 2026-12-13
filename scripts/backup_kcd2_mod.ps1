@@ -29,6 +29,7 @@ foreach ($dirName in $includeDirs) {
             $isOurAsi = ($rel -match '\\native_sfw_flush\\lj_sfw_flush\.asi$' -or $rel -match '\\tools\\native_bridge\\KCD2_JournalBridge\.asi$')
             -not ($rel -match '\\(__pycache__|\.git|local_voice_cache|xml_index_cache|tmp|build|dist|target|WHGameTargeted\.rep|WHGameTrace\.rep|bridge_test_[0-9a-f]+)\\') -and
             -not ($rel -match '^\\desktop\\(build_onedir|dist_onedir|release)\\') -and
+            -not ($rel -match '^\\logs\\(nexus-version-test|sbom-validation)\\') -and
             -not ($rel -match '^\\logs\\.*\\(_internal|Extracted ZIP|BrokenBundle|pytest-of-[^\\]+)\\') -and
             -not ($rel -match '^\\logs\\(crash-matrix-|crash-custom-lgpl-|sndfile-update-|lgpl-update-|notices-test-|qt-user-update-|onefile-crash-|shiboken-|ogg-worker-|migration-|KCD2LJ_BetaVerify_|release-baseline-|pytest_|onedir_pytest|beta_final_|beta_release_gate|release_gate_pytest)') -and
             -not ($rel -match '\.rep\\') -and

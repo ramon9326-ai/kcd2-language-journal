@@ -33,6 +33,7 @@ KNOWN_THIRD_PARTY = {
         "tested_version": "v10.0.4 (x64)",
         "known_sha256": {
             "aefcb1f8f74bf998c3f0ccf1576174da31bdb07ee37fb332aca184842bb97ffb",
+            "0cdd02c8e02e8f79a036dc0ec36adb040c5011a1030a0cf956188f9111d9199d",
         },
     },
     "sound_framework_asi": {
@@ -147,16 +148,30 @@ def detect_kcd2_installations() -> list[dict]:
         ):
             if cand not in steam_roots:
                 steam_roots.append(cand)
+    else:
+        for cand in (
+            Path.home() / ".steam" / "steam",
+            Path.home() / ".steam" / "root",
+            Path.home() / ".local" / "share" / "Steam",
+            Path.home() / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+            Path.home() / "snap" / "steam" / "common" / ".local" / "share" / "Steam",
+        ):
+            if cand not in steam_roots and cand.is_dir():
+                steam_roots.append(cand)
     for sroot in steam_roots:
-        vdf = sroot / "steamapps" / "libraryfolders.vdf"
-        if vdf.is_file():
-            try:
-                txt = vdf.read_text(encoding="utf-8", errors="replace")
-                for m in re.finditer(r'"path"\s+"([^"]+)"', txt):
-                    lib = Path(m.group(1).replace("\\\\", "\\"))
-                    raw_candidates.append(lib / "steamapps" / "common" / "KingdomComeDeliverance2")
-            except OSError:
-                pass
+        for vdf in (
+            sroot / "steamapps" / "libraryfolders.vdf",
+            sroot / "config" / "libraryfolders.vdf",
+        ):
+            if vdf.is_file():
+                try:
+                    txt = vdf.read_text(encoding="utf-8", errors="replace")
+                    for m in re.finditer(r'"path"\s+"([^"]+)"', txt):
+                        raw_lib = m.group(1)
+                        lib = Path(raw_lib.replace("\\\\", "\\") if os.name == "nt" else raw_lib)
+                        raw_candidates.append(lib / "steamapps" / "common" / "KingdomComeDeliverance2")
+                except OSError:
+                    pass
         raw_candidates.append(sroot / "steamapps" / "common" / "KingdomComeDeliverance2")
 
     raw_candidates.append(GAME_DEFAULT)
@@ -381,15 +396,25 @@ def scaleform_installed(game_dir: Path | None) -> bool:
 
 
 def _game_running() -> bool:
-    if os.name != "nt":
-        return False
-    tasklist = Path(os.environ["SystemRoot"]) / "System32" / "tasklist.exe"
-    result = subprocess.run(
-        [str(tasklist), "/FI", "IMAGENAME eq KingdomCome.exe", "/FO", "CSV", "/NH"],
-        stdout=subprocess.PIPE, check=True, text=True, errors="replace", timeout=10,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    return any(row and row[0].casefold() == "kingdomcome.exe" for row in csv.reader(result.stdout.splitlines()))
+    if os.name == "nt":
+        tasklist = Path(os.environ["SystemRoot"]) / "System32" / "tasklist.exe"
+        result = subprocess.run(
+            [str(tasklist), "/FI", "IMAGENAME eq KingdomCome.exe", "/FO", "CSV", "/NH"],
+            stdout=subprocess.PIPE, check=True, text=True, errors="replace", timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        return any(row and row[0].casefold() == "kingdomcome.exe" for row in csv.reader(result.stdout.splitlines()))
+    try:
+        for cmd_path in Path("/proc").glob("[0-9]*/cmdline"):
+            try:
+                raw = cmd_path.read_bytes()
+                if b"kingdomcome.exe" in raw.lower():
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
 
 
 def _owned_destination(game_dir: Path, rel: str, raw_path: str | None = None) -> Path:

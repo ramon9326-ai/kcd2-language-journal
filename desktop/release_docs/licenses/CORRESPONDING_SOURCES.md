@@ -1,10 +1,10 @@
 # Corresponding Source & Library Replacement Guide
 
-KCD2 Language Journal (0.9.2-beta) is distributed as a PyInstaller **onedir** application so that LGPL-licensed shared libraries (`Qt6*.dll`, `shiboken6.abi3.dll`, `libsndfile_x64.dll`) reside as replaceable DLLs under `_internal/`.
+KCD2 Language Journal ({{KCDLJ_VERSION}}) is distributed as a PyInstaller **onedir** application so that LGPL-licensed shared libraries (`Qt6*.dll`, `shiboken6.abi3.dll`, `libsndfile_x64.dll`) reside as replaceable DLLs under `_internal/`.
 
 ## 1. Distributor-Controlled Corresponding Source Package
 
-The separate source archive `KCD2_Language_Journal_0.9.2-beta-sources.zip` (built by `desktop/build_corresponding_sources.ps1`) contains the exact pinned upstream source archives and build scripts:
+The separate source archive `KCD2_Language_Journal_{{KCDLJ_VERSION}}-sources.zip` (built by `desktop/build_corresponding_sources.ps1`) contains the exact pinned upstream source archives and build scripts:
 
 | Component | Version | Archive | SHA-256 |
 |---|---|---|---|
@@ -19,9 +19,11 @@ The separate source archive `KCD2_Language_Journal_0.9.2-beta-sources.zip` (buil
 
 ## 2. Rebuilding Components
 
-- **libsndfile + static codecs**: Run `third_party/libsndfile/build_libsndfile.ps1` (MSVC 2019 x64, CMake, Ninja, `-DENABLE_MPEG=OFF`, `-DCMAKE_C_FLAGS=/DFLAC__NO_DLL`, `-DCMAKE_SHARED_LINKER_FLAGS=/Brepro`). See `third_party/libsndfile/README.md`.
-- **Shiboken 6.12.0 (`shiboken6.abi3.dll`)**: Follow `third_party/shiboken/README.md` using `pyside-setup-everywhere-src-6.12.0.tar.xz`, MSVC 2019 x64, Python 3.14 limited API, and Qt 6.12.0 SDK.
+- **libsndfile + static codecs**: In the extracted sources archive, see `libsndfile/README.md` and run `libsndfile/build_libsndfile.ps1` (MSVC 2019 x64, CMake, Ninja, `-DENABLE_MPEG=OFF`, `-DCMAKE_C_FLAGS=/DFLAC__NO_DLL`, `-DCMAKE_SHARED_LINKER_FLAGS=/Brepro`).
+- **Shiboken 6.12.0 (`shiboken6.abi3.dll`)**: In the extracted sources archive, follow `shiboken/README.md` using `pyside-setup-everywhere-src-6.12.0.tar.xz`, MSVC 2019 x64, Python 3.14 limited API, and Qt 6.12.0 SDK.
 - **Qt 6.12.0**: Configure and build `qtbase-everywhere-src-6.12.0.tar.xz` with MSVC x64 for Windows.
+
+The Qt and PySide source archives are the matching upstream version; the exact compiler flags and any wheel-specific modifications used for the distributed official wheels have not been independently reconstructed. This limitation should be resolved before asserting exact correspondence.
 
 ## 3. Replacing Libraries in an Installed Copy
 

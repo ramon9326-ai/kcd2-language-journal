@@ -36,7 +36,8 @@ from tests.test_p1_journal_ui import (
 
 BUILD_SCRIPT = ROOT / "experiments" / "08-core-dialogue-slice" / "build_p1_journal.py"
 WORKER_SCRIPT = ROOT / "tools" / "audio_worker.py"
-DEFAULT_KCD2_LOC = Path(r"D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2\Localization")
+from journal_constants import GAME_DEFAULT
+DEFAULT_KCD2_LOC = GAME_DEFAULT / "Localization"
 
 LANG_CODE_TO_WORKER = {
     "cs": "czech",

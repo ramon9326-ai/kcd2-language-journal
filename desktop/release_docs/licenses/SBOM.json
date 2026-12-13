@@ -1,31 +1,224 @@
 {
-  "bomFormat": "CycloneDX-minimal",
+  "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "component": {
-    "name": "KCD2 Language Journal Desktop",
-    "version": "0.9.2-beta",
-    "platform": "Windows-x64"
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "name": "KCD2 Language Journal Desktop",
+      "version": "{{KCDLJ_VERSION}}"
+    }
   },
-  "runtime_components": [
-    {"name": "CPython", "version": "3.14.10", "license": "PSF-2.0"},
-    {"name": "PySide6 / PySide6_Essentials / PySide6_Addons", "version": "6.12.0", "license": "LGPL-3.0-only"},
-    {"name": "shiboken6", "version": "6.12.0", "license": "LGPL-3.0-only"},
-    {"name": "Qt Base", "version": "6.12.0", "license": "LGPL-3.0-only"},
-    {"name": "PyInstaller bootloader", "version": "6.22.3", "license": "GPL-2.0-or-later WITH PyInstaller-exception"},
-    {"name": "soundfile", "version": "0.14.0", "license": "BSD-3-Clause"},
-    {"name": "cffi", "version": "2.0.0", "license": "MIT"},
-    {"name": "pycparser", "version": "3.0", "license": "BSD-3-Clause"},
-    {"name": "numpy", "version": "2.5.1", "license": "BSD-3-Clause"},
-    {"name": "libsndfile (custom static build, MPEG OFF)", "version": "1.2.2", "license": "LGPL-2.1-or-later", "sha256": "c9d7690d959db1e626bbf2fd4db8d2a7a5259b414d14891c74ebee7dbfa9fe29"},
-    {"name": "libogg (static)", "version": "1.3.5", "license": "BSD-3-Clause"},
-    {"name": "libvorbis (static)", "version": "1.3.7", "license": "BSD-3-Clause"},
-    {"name": "opus (static)", "version": "1.5.2", "license": "BSD-3-Clause"},
-    {"name": "flac (static)", "version": "1.4.3", "license": "BSD-3-Clause (Xiph)"},
-    {"name": "lj_sfw_flush.asi", "version": "0.9.2-beta", "license": "Project"},
-    {"name": "KCD2_JournalBridge.asi", "version": "0.9.2-beta", "license": "Project"}
+  "components": [
+    {
+      "type": "library",
+      "name": "CPython",
+      "version": "3.14.10",
+      "licenses": [
+        {
+          "expression": "PSF-2.0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "PySide6-Essentials",
+      "version": "6.12.0",
+      "licenses": [
+        {
+          "expression": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+        }
+      ],
+      "purl": "pkg:pypi/pyside6-essentials@6.12.0"
+    },
+    {
+      "type": "library",
+      "name": "shiboken6",
+      "version": "6.12.0",
+      "licenses": [
+        {
+          "expression": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+        }
+      ],
+      "purl": "pkg:pypi/shiboken6@6.12.0"
+    },
+    {
+      "type": "library",
+      "name": "Qt Base",
+      "version": "6.12.0",
+      "licenses": [
+        {
+          "expression": "LGPL-3.0-only"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "PyInstaller",
+      "version": "6.22.3",
+      "licenses": [
+        {
+          "expression": "GPL-2.0-or-later WITH Bootloader-exception"
+        }
+      ],
+      "purl": "pkg:pypi/pyinstaller@6.22.3"
+    },
+    {
+      "type": "library",
+      "name": "soundfile",
+      "version": "0.14.0",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ],
+      "purl": "pkg:pypi/soundfile@0.14.0"
+    },
+    {
+      "type": "library",
+      "name": "cffi",
+      "version": "2.0.0",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "purl": "pkg:pypi/cffi@2.0.0"
+    },
+    {
+      "type": "library",
+      "name": "numpy",
+      "version": "2.5.1",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0"
+        }
+      ],
+      "purl": "pkg:pypi/numpy@2.5.1"
+    },
+    {
+      "type": "library",
+      "name": "PyYAML",
+      "version": "6.0.3",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ],
+      "purl": "pkg:pypi/pyyaml@6.0.3"
+    },
+    {
+      "type": "library",
+      "name": "typing_extensions",
+      "version": "4.15.0",
+      "licenses": [
+        {
+          "expression": "PSF-2.0"
+        }
+      ],
+      "purl": "pkg:pypi/typing-extensions@4.15.0"
+    },
+    {
+      "type": "library",
+      "name": "libsndfile",
+      "version": "1.2.2",
+      "licenses": [
+        {
+          "expression": "LGPL-2.1-or-later"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "{{LIBSNDFILE_SHA256}}"
+        }
+      ],
+      "properties": [
+        {
+          "name": "kcdlj:build",
+          "value": "shared libsndfile; static Xiph codecs; MPEG disabled"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libogg",
+      "version": "1.3.5",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libvorbis",
+      "version": "1.3.7",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "opus",
+      "version": "1.5.2",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "flac",
+      "version": "1.4.3",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "lj_sfw_flush.asi",
+      "version": "{{KCDLJ_VERSION}}"
+    },
+    {
+      "type": "file",
+      "name": "KCD2_JournalBridge.asi",
+      "version": "{{KCDLJ_VERSION}}"
+    },
+    {
+      "type": "library",
+      "name": "OpenBLAS",
+      "version": "0.3.33",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ],
+      "properties": [
+        {
+          "name": "kcdlj:reported-build",
+          "value": "0.3.33.112.0, reported by bundled NumPy wheel runtime"
+        },
+        {
+          "name": "kcdlj:notice",
+          "value": "Consult bundled NumPy wheel licenses for incorporated components and runtime exceptions."
+        }
+      ]
+    }
   ],
-  "vulnerability_notes": {
-    "libsndfile_mpeg": "Disabled at build time (-DENABLE_MPEG=OFF); mpg123/lame not linked.",
-    "network_surface": "Desktop/Supervisor/audio_worker run offline against local SQLite and local PAKs (no web server or remote telemetry)."
-  }
+  "properties": [
+    {
+      "name": "kcdlj:scope",
+      "value": "Inventory of identified bundled runtime components; Windows system and redistributable dependencies are not completely enumerated."
+    },
+    {
+      "name": "kcdlj:steam",
+      "value": "Optional Steam console depot download uses Steam network services; user starts download manually."
+    }
+  ]
 }

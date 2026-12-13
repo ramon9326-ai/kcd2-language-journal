@@ -2,13 +2,16 @@
 param(
     [string]$PythonExe = 'python',
     [switch]$SkipBuild,
-    [string]$BundleName = 'KCD2_Language_Journal_0.9.3-candidate',
+    [string]$BundleName = '',
     [string]$OutputDir = ''
 )
 $ErrorActionPreference = 'Stop'
 
 $desktopDir = $PSScriptRoot
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $desktopDir '..'))
+. (Join-Path $desktopDir 'installer\maintenance.ps1')
+if (-not $BundleName) { $BundleName = "KCD2_Language_Journal_$KcdReleaseVersion-candidate" }
+$KcdSndfileHash = Get-KcdPinnedSndfileHash (Join-Path $projectRoot 'third_party\libsndfile\SHA256SUMS.txt')
 
 if (-not $SkipBuild) {
     & (Join-Path $desktopDir 'build_desktop_exe.ps1') -PythonExe $PythonExe -OneDir
@@ -44,34 +47,32 @@ Copy-Item -LiteralPath (Join-Path $desktopDir 'installer\install_desktop.ps1') -
 Copy-Item -LiteralPath (Join-Path $desktopDir 'installer\uninstall_desktop.ps1') -Destination (Join-Path $stageDir 'uninstall_desktop.ps1') -Force
 Copy-Item -LiteralPath (Join-Path $desktopDir 'installer\maintenance.ps1') -Destination (Join-Path $stageDir 'maintenance.ps1') -Force
 
-$installBat = @"
-@echo off
-chcp 65001 >nul
-tasklist /FI "IMAGENAME eq steam.exe" 2>nul | find /I "steam.exe" >nul
-if errorlevel 1 (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install_desktop.ps1" -ConfigureSteam
-) else (
-    echo [INFO] Steam is currently running. Installing without modifying Steam LaunchOptions.
-    echo [INFO] Close Steam and click "Steam" in the Journal window to finish integration.
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install_desktop.ps1"
-)
-pause
-"@
-[IO.File]::WriteAllText((Join-Path $stageDir 'Install_KCD2_Language_Journal.bat'), $installBat, [Text.UTF8Encoding]::new($false))
+$installBat = @(
+    '@echo off'
+    'chcp 65001 >nul'
+    'start "" "%~dp0KCD2LanguageJournalDesktop.exe" --installer-gui'
+) -join "`r`n"
+[IO.File]::WriteAllText((Join-Path $stageDir 'Install_KCD2_Language_Journal.bat'), ($installBat + "`r`n"), [Text.UTF8Encoding]::new($false))
 
-$uninstallBat = @"
-@echo off
-chcp 65001 >nul
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0uninstall_desktop.ps1"
-pause
-"@
-[IO.File]::WriteAllText((Join-Path $stageDir 'Uninstall_KCD2_Language_Journal.bat'), $uninstallBat, [Text.UTF8Encoding]::new($false))
+$uninstallBat = @(
+    '@echo off'
+    'chcp 65001 >nul'
+    'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0uninstall_desktop.ps1"'
+    'pause'
+) -join "`r`n"
+[IO.File]::WriteAllText((Join-Path $stageDir 'Uninstall_KCD2_Language_Journal.bat'), ($uninstallBat + "`r`n"), [Text.UTF8Encoding]::new($false))
 
 # Static UTF-8 Markdown avoids PowerShell interpolation of Markdown backticks.
 foreach ($doc in @('README_BETA.md', 'THIRD_PARTY_LICENSES.md')) {
-    Copy-Item -LiteralPath (Join-Path $desktopDir "release_docs\$doc") -Destination $stageDir
+    $content = [IO.File]::ReadAllText((Join-Path $desktopDir "release_docs\$doc"), [Text.Encoding]::UTF8)
+    [IO.File]::WriteAllText((Join-Path $stageDir $doc), $content.Replace('{{KCDLJ_VERSION}}', $KcdReleaseVersion).Replace('{{LIBSNDFILE_SHA256}}', $KcdSndfileHash), [Text.UTF8Encoding]::new($false))
 }
 Copy-Item -LiteralPath (Join-Path $desktopDir 'release_docs\licenses') -Destination $stageDir -Recurse
+foreach ($name in @('CORRESPONDING_SOURCES.md', 'SBOM.json')) {
+    $path = Join-Path (Join-Path $stageDir 'licenses') $name
+    $content = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+    [IO.File]::WriteAllText($path, $content.Replace('{{KCDLJ_VERSION}}', $KcdReleaseVersion).Replace('{{LIBSNDFILE_SHA256}}', $KcdSndfileHash), [Text.UTF8Encoding]::new($false))
+}
 & $PythonExe (Join-Path $desktopDir 'record_release_inventory.py') $exeSrc (Join-Path $stageDir 'licenses')
 if ($LASTEXITCODE -ne 0) { throw 'Executable composition or runtime notices could not be verified' }
 

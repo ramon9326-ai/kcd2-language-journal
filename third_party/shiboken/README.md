@@ -14,7 +14,7 @@
 2. Extract the matching Qt 6.12.0 SDK (`qtbase` MSVC x64) or point `SHIBOKEN_QT_SDK` to your Qt 6.12.0 installation prefix.
 3. For building `libshiboken` (`shiboken6.abi3.dll`) without regenerating `Shiboken.pyd` bindings:
    - In `sources/shiboken6/CMakeLists.txt`, comment out `add_subdirectory(shibokenmodule)` if using the existing `Shiboken.pyd`.
-4. Configure and build in an x64 Developer Command Prompt (`logs/build_shiboken_nmake.bat`):
+4. Configure and build in an x64 Developer Command Prompt. In the extracted corresponding-source archive, the helper is `shiboken/build_shiboken_nmake.bat`. Set `SHIBOKEN_SOURCE` to the extracted `sources\shiboken6`, `SHIBOKEN_BUILD` to a new ASCII-only build directory, `SHIBOKEN_QT_SDK` to the Qt 6.12.0 x64 SDK prefix, and `SHIBOKEN_CMAKE` to `cmake.exe`. Python 3.14 must be available to CMake. Adjust the `vcvars64.bat` path if your MSVC installation differs:
    ```bat
    call "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul
    cmake -S "%SHIBOKEN_SOURCE%" -B "%SHIBOKEN_BUILD%" -G "NMake Makefiles" ^

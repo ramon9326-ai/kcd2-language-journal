@@ -1,6 +1,10 @@
 # Состояние проекта KCD2 Language Journal
 
-## Релиз 0.9.3 (27.11.2026 — модульный рефакторинг на ветке `main`)
+## Подготовка Nexus — 27.11.2026
+
+В работе исправления версии и документов, проверка личных путей, исходников и уязвимостей. Предыдущая проверенная 0.9.3 сохранена в `desktop/release/checkpoints/0.9.3-before-nexus-20261127/`; приведённые ниже её хеши не относятся к исправленной пересборке. Реальная игровая приёмка финальной версии и согласование вложенных архивов с Nexus остаются открыты. Текущий статус — `docs/release/NEXUS_PUBLICATION_STATUS.md`.
+
+## Предыдущая проверенная сборка 0.9.3 (27.11.2026)
 
 - **Модульная архитектура Desktop (`desktop/`)**:
   - `desktop/app.py` сокращён с `5 543` до `895` строк.
@@ -9,7 +13,7 @@
   - `audio_probe.py`, `audio_worker.py`, `log_bridge.py` перенесены в `tools/` (в `experiments/` оставлены тонкие shim-обёртки).
   - `tools/journal_store.py` (`1 731` → `742` строки): выделены `journal_constants.py`, `steam_voice_packs.py`, `platform_win32.py`, `speech_classifier.py`.
   - `tools/profile_db.py` (`2 044` → `875` строк): выделены `app_settings.py`, `db_schema.py`, `db_backup.py`, `db_vocab.py`, `kcdlj_archive.py`.
-  - `tools/journal_supervisor.py` (`1 653` → `677` строк): выделены `log_tailer.py`, `ingest_pipeline.py`, `process_guard.py`, `game_lua_sync.py`.
+  - `tools/journal_supervisor.py` (1 653 физические строки, 1 533 непустые на 27.11.2026): используются выделенные `log_tailer.py`, `ingest_pipeline.py`, `process_guard.py`, `game_lua_sync.py`.
 - **Унификация установщика (`desktop/installer/`)**:
   - Общий `Invoke-KcdHelper` вынесен в `desktop/installer/maintenance.ps1` и убран из дублей в `install_desktop.ps1` / `uninstall_desktop.ps1`.
 - **Проверки и сборка `0.9.3`**:

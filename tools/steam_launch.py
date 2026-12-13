@@ -15,38 +15,51 @@ from pathlib import Path
 from profile_db import get_default_data_dir
 
 KCD2_APP_ID = "1771300"
-WRAPPER_FILENAME = "steam_launch_wrapper.cmd"
+WRAPPER_FILENAME = "steam_launch_wrapper.cmd" if os.name == "nt" else "steam_launch_wrapper.sh"
 STATE_FILENAME = "steam_launch_state.json"
 _STEAMID64_BASE = 76561197960265728
 
 
 def find_steam_path() -> Path | None:
-    """Locate the Steam installation directory from Windows Registry or common paths."""
-    try:
-        import winreg
+    """Locate the Steam installation directory from Windows Registry or common Linux/Windows paths."""
+    if os.name == "nt":
+        try:
+            import winreg
 
-        for reg_root, subkey in (
-            (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam"),
-            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam"),
-            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam"),
-        ):
-            try:
-                with winreg.OpenKey(reg_root, subkey) as key:
-                    for val_name in ("SteamPath", "InstallPath"):
-                        try:
-                            val, _ = winreg.QueryValueEx(key, val_name)
-                            p = Path(str(val))
-                            if p.is_dir():
-                                return p
-                        except OSError:
-                            continue
-            except OSError:
-                continue
-    except ImportError:
-        pass
+            for reg_root, subkey in (
+                (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam"),
+            ):
+                try:
+                    with winreg.OpenKey(reg_root, subkey) as key:
+                        for val_name in ("SteamPath", "InstallPath"):
+                            try:
+                                val, _ = winreg.QueryValueEx(key, val_name)
+                                p = Path(str(val))
+                                if p.is_dir():
+                                    return p
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+        except ImportError:
+            pass
 
-    for cand in (Path(r"C:\Program Files (x86)\Steam"), Path(r"C:\Steam"), Path(r"D:\Steam")):
-        if (cand / "steam.exe").is_file() or (cand / "userdata").is_dir():
+        for cand in (Path(r"C:\Program Files (x86)\Steam"), Path(r"C:\Steam"), Path(r"D:\Steam")):
+            if (cand / "steam.exe").is_file() or (cand / "userdata").is_dir():
+                return cand
+        return None
+
+    for cand in (
+        Path.home() / ".steam" / "steam",
+        Path.home() / ".steam" / "root",
+        Path.home() / ".local" / "share" / "Steam",
+        Path.home() / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+        Path.home() / ".var" / "app" / "com.valvesoftware.Steam" / ".steam" / "steam",
+        Path.home() / "snap" / "steam" / "common" / ".local" / "share" / "Steam",
+    ):
+        if cand.is_dir() and ((cand / "userdata").is_dir() or (cand / "steamapps").is_dir()):
             return cand
     return None
 
@@ -144,17 +157,34 @@ def resolve_launch_target(
     *,
     allow_temp_target: bool = False,
 ) -> tuple[str | None, Path | None, str]:
-    """Resolve and validate the permanent executable or VBS launcher for Steam integration."""
+    """Resolve and validate the permanent executable or launcher for Steam integration."""
     if launch_target is not None:
         raw = Path(launch_target)
-        kind = "exe" if raw.suffix.lower() == ".exe" else "vbs"
+        suf = raw.suffix.lower()
+        if suf == ".exe":
+            kind = "exe"
+        elif suf == ".vbs":
+            kind = "vbs"
+        elif suf == ".py":
+            kind = "py"
+        else:
+            kind = "app"
     elif getattr(sys, "frozen", False):
-        raw = Path(sys.executable)
-        kind = "exe"
+        appimage = os.environ.get("APPIMAGE", "").strip()
+        if appimage and os.name != "nt":
+            raw = Path(appimage)
+            kind = "app"
+        else:
+            raw = Path(sys.executable)
+            kind = "exe" if os.name == "nt" else "app"
     else:
         base_root = Path(repo_root) if repo_root else Path(__file__).resolve().parents[1]
-        raw = base_root / "Start_KCD2_Language_Journal_Hidden.vbs"
-        kind = "vbs"
+        if os.name == "nt":
+            raw = base_root / "Start_KCD2_Language_Journal_Hidden.vbs"
+            kind = "vbs"
+        else:
+            raw = base_root / "desktop" / "app.py"
+            kind = "py"
 
     try:
         resolved = raw.resolve()
@@ -175,7 +205,7 @@ def build_wrapper_script(
     launch_target: Path | None = None,
     allow_temp_target: bool = False,
 ) -> Path:
-    """Create/update the Steam launch wrapper .cmd pointing to a permanent EXE or VBS launcher."""
+    """Create/update the Steam launch wrapper (.cmd on Windows, .sh on Linux) pointing to a permanent target."""
     kind, target, reason = resolve_launch_target(
         repo_root,
         launch_target=launch_target,
@@ -188,24 +218,48 @@ def build_wrapper_script(
 
     wrapper = get_wrapper_path(data_dir)
     wrapper.parent.mkdir(parents=True, exist_ok=True)
-    escaped_target = str(target).replace("%", "%%")
-    if kind == "exe":
-        launch_stmt = '    start "" "%KCDLJ_TARGET%" --steam-launch <nul >nul 2>&1\r\n'
+    if os.name == "nt":
+        escaped_target = str(target).replace("%", "%%")
+        if kind == "exe":
+            launch_stmt = '    start "" "%KCDLJ_TARGET%" --steam-launch <nul >nul 2>&1\r\n'
+        else:
+            launch_stmt = '    start "" wscript.exe "%KCDLJ_TARGET%" <nul >nul 2>&1\r\n'
+
+        content = (
+            "@echo off\r\n"
+            "setlocal EnableExtensions\r\n"
+            "chcp 65001 >nul 2>&1\r\n"
+            f'set "KCDLJ_TARGET={escaped_target}"\r\n'
+            'if exist "%KCDLJ_TARGET%" (\r\n'
+            f"{launch_stmt}"
+            ")\r\n"
+            "endlocal\r\n"
+            "%*\r\n"
+        )
+        wrapper.write_bytes(content.encode("utf-8"))
+        return wrapper
+
+    escaped_target = str(target).replace('"', '\\"')
+    if kind == "py":
+        py_exe = str(Path(sys.executable)).replace('"', '\\"')
+        launch_line = f'  "{py_exe}" "$KCDLJ_TARGET" --steam-launch >/dev/null 2>&1 &\n'
+    elif str(target).lower().endswith(".appimage"):
+        launch_line = '  APPIMAGE_EXTRACT_AND_RUN=1 "$KCDLJ_TARGET" --steam-launch >/dev/null 2>&1 &\n'
     else:
-        launch_stmt = '    start "" wscript.exe "%KCDLJ_TARGET%" <nul >nul 2>&1\r\n'
+        launch_line = '  "$KCDLJ_TARGET" --steam-launch >/dev/null 2>&1 &\n'
 
     content = (
-        "@echo off\r\n"
-        "setlocal EnableExtensions\r\n"
-        "chcp 65001 >nul 2>&1\r\n"
-        f'set "KCDLJ_TARGET={escaped_target}"\r\n'
-        'if exist "%KCDLJ_TARGET%" (\r\n'
-        f"{launch_stmt}"
-        ")\r\n"
-        "endlocal\r\n"
-        "%*\r\n"
+        "#!/usr/bin/env bash\n"
+        "# KCD2 Language Journal Steam Launch Wrapper (Proton)\n"
+        'export WINEDLLOVERRIDES="dinput8=n,b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"\n'
+        f'KCDLJ_TARGET="{escaped_target}"\n'
+        'if [ -f "$KCDLJ_TARGET" ]; then\n'
+        f"{launch_line}"
+        "fi\n"
+        'exec "$@"\n'
     )
     wrapper.write_bytes(content.encode("utf-8"))
+    wrapper.chmod(0o755)
     return wrapper
 
 
@@ -223,9 +277,13 @@ def verify_wrapper_script(wrapper_path: Path, *, allow_temp_target: bool = False
     if m_set:
         raw_target = m_set.group(1).replace("%%", "%").strip()
     else:
-        m_leg = re.search(r'if\s+exist\s+"([^"\r\n]+)"', txt, flags=re.IGNORECASE)
-        if m_leg:
-            raw_target = m_leg.group(1).replace("%%", "%").strip()
+        m_sh = re.search(r'^\s*KCDLJ_TARGET="((?:\\.|[^"\\])*)"', txt, flags=re.MULTILINE)
+        if m_sh:
+            raw_target = m_sh.group(1).replace('\\"', '"').strip()
+        else:
+            m_leg = re.search(r'if\s+exist\s+"([^"\r\n]+)"', txt, flags=re.IGNORECASE)
+            if m_leg:
+                raw_target = m_leg.group(1).replace("%%", "%").strip()
 
     if not raw_target:
         return {"ok": False, "reason": "wrapper_target_unparsed", "target": None}
@@ -419,17 +477,38 @@ def _set_launch_options_in_vdf(vdf_path: Path, launch_value: str | None, app_id:
 
 
 def is_steam_running() -> bool:
+    if os.name == "nt":
+        try:
+            res = subprocess.run(
+                ["tasklist", "/FI", "IMAGENAME eq steam.exe", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return "steam.exe" in (res.stdout or "").lower()
+        except Exception:
+            return False
     try:
-        res = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq steam.exe", "/NH"],
-            capture_output=True,
-            text=True,
-            timeout=4,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        return "steam.exe" in (res.stdout or "").lower()
-    except Exception:
-        return False
+        for comm_path in Path("/proc").glob("[0-9]*/comm"):
+            try:
+                if comm_path.read_text(encoding="utf-8", errors="ignore").strip() == "steam":
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
+def _find_steam_launcher_cmd(steam_path: Path) -> str | None:
+    if os.name == "nt":
+        exe = steam_path / "steam.exe"
+        return str(exe) if exe.is_file() else None
+    for cand in (steam_path / "steam.sh", Path("/usr/bin/steam")):
+        if cand.is_file():
+            return str(cand)
+    return shutil.which("steam")
 
 
 def _shutdown_steam(
@@ -439,14 +518,22 @@ def _shutdown_steam(
     timeout_s: float = 10.0,
 ) -> bool:
     """Gracefully ask Steam to exit; never force-kills unless allow_force_kill=True."""
-    if steam_exe.is_file():
-        try:
-            subprocess.Popen(
-                [str(steam_exe), "-shutdown"],
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except OSError:
-            pass
+    if os.name == "nt":
+        if steam_exe.is_file():
+            try:
+                subprocess.Popen(
+                    [str(steam_exe), "-shutdown"],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except OSError:
+                pass
+    else:
+        launcher = str(steam_exe) if steam_exe.is_file() else shutil.which("steam")
+        if launcher:
+            try:
+                subprocess.Popen([launcher, "-shutdown"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
     deadline = time.monotonic() + max(0.01, float(timeout_s))
     while time.monotonic() < deadline:
         if not is_steam_running():
@@ -455,12 +542,15 @@ def _shutdown_steam(
     if not allow_force_kill:
         return not is_steam_running()
     try:
-        subprocess.run(
-            ["taskkill", "/F", "/IM", "steam.exe"],
-            capture_output=True,
-            timeout=4,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "steam.exe"],
+                capture_output=True,
+                timeout=4,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            subprocess.run(["pkill", "-x", "steam"], capture_output=True, timeout=4)
     except Exception:
         pass
     return not is_steam_running()
@@ -468,7 +558,7 @@ def _shutdown_steam(
 
 def _strip_our_wrapper_prefix(launch_opts: str) -> str:
     cleaned = re.sub(
-        r'"[^"]*steam_launch_wrapper\.cmd"\s*%command%\s*',
+        r'"[^"]*steam_launch_wrapper\.(?:cmd|sh)"\s*%command%\s*',
         "",
         launch_opts,
         flags=re.IGNORECASE,
@@ -560,7 +650,8 @@ def configure_steam_launch(
     )
 
     steam_was_running = restart_steam and is_steam_running()
-    steam_exe = sp / "steam.exe"
+    steam_cmd = _find_steam_launcher_cmd(sp)
+    steam_exe = Path(steam_cmd) if steam_cmd else (sp / "steam.exe")
     if steam_was_running:
         if not _shutdown_steam(steam_exe, allow_force_kill=allow_force_kill):
             return {
@@ -640,7 +731,8 @@ def unconfigure_steam_launch(
     state_profiles = state.setdefault("profiles", {})
 
     steam_was_running = restart_steam and is_steam_running()
-    steam_exe = sp / "steam.exe"
+    steam_cmd = _find_steam_launcher_cmd(sp)
+    steam_exe = Path(steam_cmd) if steam_cmd else (sp / "steam.exe")
     if steam_was_running:
         if not _shutdown_steam(steam_exe, allow_force_kill=allow_force_kill):
             return {"ok": False, "reason": "steam_shutdown_timed_out"}

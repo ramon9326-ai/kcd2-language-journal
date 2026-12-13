@@ -10,7 +10,7 @@ import os
 import zipfile
 from pathlib import Path
 
-GAME_DEFAULT = Path(r'D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2')
+from journal_constants import GAME_DEFAULT
 STEAM_DEFAULT = Path(r'C:\Program Files (x86)\Steam')
 LANGUAGES = {
     'czech': ['czech-part0.pak', 'czech-part1.pak', 'czech-part2.pak',

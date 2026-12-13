@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -153,6 +154,7 @@ try:
         AudioActionsMixin,
         ChoicesTabMixin,
         ConversationsTabMixin,
+        LibraryTabMixin,
         SearchAndFeedMixin,
         SettingsAndSteamMixin,
         UiBuildersMixin,
@@ -163,6 +165,7 @@ except ImportError:
         AudioActionsMixin,
         ChoicesTabMixin,
         ConversationsTabMixin,
+        LibraryTabMixin,
         SearchAndFeedMixin,
         SettingsAndSteamMixin,
         UiBuildersMixin,
@@ -177,6 +180,7 @@ class MainWindow(
     SettingsAndSteamMixin,
     AudioActionsMixin,
     ChoicesTabMixin,
+    LibraryTabMixin,
     QMainWindow,
 ):
     """Main desktop window with 6 tabs: Feed, Conversations, Choices, Vocabulary, Profiles, Languages & Voices."""
@@ -353,13 +357,23 @@ class MainWindow(
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
         self.tabs.setMinimumWidth(0)
-        self.tabs.currentChanged.connect(lambda _i: self._update_search_matches_badge())
+        self.tabs.currentChanged.connect(self._on_main_tab_changed)
 
         t_cfg = load_capture_settings(self.db.db_path.parent)
         typo_corner = QWidget()
         typo_lay = QHBoxLayout(typo_corner)
         typo_lay.setContentsMargins(4, 2, 4, 4)
         typo_lay.setSpacing(6)
+
+        self.btn_more_tabs = QPushButton("☰ Вкладки ▾")
+        self.btn_more_tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_more_tabs.setStyleSheet(
+            "QPushButton { padding: 4px 10px; font-weight: bold; color: #f5d97e; border: 1px solid #8a6c34; }"
+        )
+        self.btn_more_tabs.clicked.connect(self._open_tabs_menu)
+        self.btn_more_tabs.setVisible(False)
+        typo_lay.addWidget(self.btn_more_tabs)
+        self._typo_corner = typo_corner
 
         self.global_search_edit = QLineEdit()
         self.global_search_edit.setPlaceholderText("Поиск...")
@@ -642,15 +656,25 @@ class MainWindow(
         if now - getattr(self, "_last_sup_check", 0.0) >= 3.0:
             self._last_sup_check = now
             self._ensure_supervisor_running()
+            try:
+                new_loc = self._current_ui_locale()
+                if new_loc and new_loc != getattr(self, "_ui_loc", None):
+                    self._apply_ui_locale()
+                    self.refresh_all(full=True)
+                    if self.game_dir is not None:
+                        from journal_store import get_active_game_voice_lang
+                        av = get_active_game_voice_lang(self.game_dir)
+                        vstat = self._get_cached_voice_pack_status(force=True)
+                        if av in vstat and not vstat[av].get("installed"):
+                            if self.overlay.mode == "overlay" and not self.isVisible():
+                                self.overlay.show_overlay(pause_from_user=True)
+                            if hasattr(self, "tabs") and hasattr(self, "tab_settings"):
+                                self.tabs.setCurrentWidget(self.tab_settings)
+                            self._refresh_voice_packs_table()
+            except Exception:
+                pass
             if self.isVisible():
                 self._refresh_supervisor_ui()
-                try:
-                    new_loc = self._current_ui_locale()
-                    if new_loc and new_loc != getattr(self, "_ui_loc", None):
-                        self._apply_ui_locale()
-                        self.refresh_all(full=True)
-                except Exception:
-                    pass
         if not self.isVisible():
             return
         try:
@@ -682,6 +706,32 @@ class MainWindow(
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         self._overlay_drag_offset = None
         super().mouseReleaseEvent(event)
+
+    def _sync_more_tabs_btn(self) -> None:
+        if not hasattr(self, "btn_more_tabs") or not hasattr(self, "tabs"):
+            return
+        bar_w = self.tabs.tabBar().sizeHint().width()
+        corner_w = self._typo_corner.sizeHint().width() if hasattr(self, "_typo_corner") else 0
+        avail = max(0, self.tabs.width() - corner_w - 8)
+        self.btn_more_tabs.setVisible(bar_w > avail)
+
+    def _open_tabs_menu(self) -> None:
+        menu = QMenu(self)
+        cur = self.tabs.currentIndex()
+        for i in range(self.tabs.count()):
+            act = menu.addAction(self.tabs.tabText(i))
+            act.setCheckable(True)
+            act.setChecked(i == cur)
+            act.triggered.connect(lambda _=False, idx=i: self.tabs.setCurrentIndex(idx))
+        menu.exec(self.btn_more_tabs.mapToGlobal(self.btn_more_tabs.rect().bottomLeft()))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_more_tabs_btn()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        QTimer.singleShot(0, self._sync_more_tabs_btn)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._shutdown()
@@ -756,6 +806,15 @@ def main() -> int:
             sys.path.insert(0, str(tools_dir))
         import export_diagnostics  # noqa: E402
         return export_diagnostics.main([a for a in argv if a != "--export-diagnostics"])
+
+    if "--installer-gui" in argv:
+        tools_dir = Path(getattr(sys, "_MEIPASS", ROOT)) / "tools"
+        if not tools_dir.is_dir():
+            tools_dir = TOOLS_DIR
+        if str(tools_dir) not in sys.path:
+            sys.path.insert(0, str(tools_dir))
+        import installer_gui  # noqa: E402
+        return installer_gui.run_installer_gui([a for a in argv if a != "--installer-gui"])
 
     steam_launch = "--steam-launch" in argv
     use_overlay = "--overlay" in argv

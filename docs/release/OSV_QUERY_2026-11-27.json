@@ -1,0 +1,73 @@
+{
+  "limitations": "PyPI packages only; Qt, CPython, native codecs, Windows libraries and application code require separate checks.",
+  "results": [
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {}
+  ],
+  "checked_at_utc": "2026-11-27T10:39:24.7677064Z",
+  "queries": [
+    {
+      "package": {
+        "name": "pyside6-essentials",
+        "ecosystem": "PyPI"
+      },
+      "version": "6.12.0"
+    },
+    {
+      "package": {
+        "name": "shiboken6",
+        "ecosystem": "PyPI"
+      },
+      "version": "6.12.0"
+    },
+    {
+      "package": {
+        "name": "pyinstaller",
+        "ecosystem": "PyPI"
+      },
+      "version": "6.22.3"
+    },
+    {
+      "package": {
+        "name": "soundfile",
+        "ecosystem": "PyPI"
+      },
+      "version": "0.14.0"
+    },
+    {
+      "package": {
+        "name": "cffi",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.0.0"
+    },
+    {
+      "package": {
+        "name": "numpy",
+        "ecosystem": "PyPI"
+      },
+      "version": "2.5.1"
+    },
+    {
+      "package": {
+        "name": "pyyaml",
+        "ecosystem": "PyPI"
+      },
+      "version": "6.0.3"
+    },
+    {
+      "package": {
+        "name": "typing-extensions",
+        "ecosystem": "PyPI"
+      },
+      "version": "4.15.0"
+    }
+  ],
+  "source": "https://api.osv.dev/v1/querybatch"
+}

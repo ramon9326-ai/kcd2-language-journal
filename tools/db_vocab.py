@@ -199,11 +199,13 @@ class VocabularyMixin:
         ab_end_s: float = 0.0,
         translations: dict | None = None,
         voice_path: str = "",
+        category: str = "",
     ) -> dict:
         ctx = self.get_active_context()
         pid = profile_id or ("__shared__" if ctx["shared_vocab"] else ctx["profile_id"])
         now = time.strftime("%Y-%m-%dT%H:%M:%S")
         cid = f"card_{uuid.uuid4().hex[:12]}"
+        cat = str(category or "").strip()
         with self._connect() as conn:
             vp = str(voice_path or "")
             if not vp and event_uid:
@@ -214,16 +216,22 @@ class VocabularyMixin:
                 """INSERT INTO vocabulary(
                     card_id, profile_id, event_uid, sequence_in_profile, text_key,
                     selected_text, source_lang, user_translation, note, status,
-                    ab_start_s, ab_end_s, translations_json, voice_path, created_at, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    ab_start_s, ab_end_s, translations_json, voice_path, category, created_at, updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     cid, pid, event_uid, sequence_in_profile, text_key,
                     selected_text, source_lang, user_translation, note, status,
                     ab_start_s, ab_end_s, json.dumps(translations or {}, ensure_ascii=False),
-                    vp, now, now,
+                    vp, cat, now, now,
                 ),
             )
         return {"card_id": cid, "profile_id": pid}
+
+    def get_vocabulary_categories(self, profile_id: str | None = None) -> list[str]:
+        rows = self.get_vocabulary(profile_id=profile_id)
+        cats = {str(r.get("category") or "").strip() for r in rows}
+        cats.discard("")
+        return sorted(cats, key=str.casefold)
 
     def get_vocabulary(self, profile_id: str | None = None, include_shared: bool = True) -> list[dict]:
         pid = profile_id or self.get_active_context()["profile_id"]

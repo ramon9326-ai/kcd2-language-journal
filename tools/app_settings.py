@@ -9,7 +9,7 @@ from pathlib import Path
 from journal_constants import GAME_DEFAULT
 
 def get_default_data_dir() -> Path:
-    """Return persistent user data directory (%LOCALAPPDATA%/KCD2LanguageJournal on Windows)."""
+    """Return persistent user data directory (%LOCALAPPDATA%/KCD2LanguageJournal on Windows, XDG_DATA_HOME on Linux)."""
     env_dir = os.environ.get("KCDLJ_DATA_DIR", "").strip()
     if env_dir:
         return Path(env_dir)
@@ -17,7 +17,13 @@ def get_default_data_dir() -> Path:
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
             return Path(local_app) / "KCD2LanguageJournal"
-    return Path.home() / ".kcd2_language_journal"
+        return Path.home() / ".kcd2_language_journal"
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    xdg_dir = (Path(xdg_data) if xdg_data else (Path.home() / ".local" / "share")) / "KCD2LanguageJournal"
+    legacy_dir = Path.home() / ".kcd2_language_journal"
+    if legacy_dir.is_dir() and not xdg_dir.exists():
+        return legacy_dir
+    return xdg_dir
 
 
 def locate_kcd2_game_dir(explicit_dir: Path | None = None) -> Path | None:
@@ -46,37 +52,55 @@ def locate_kcd2_game_dir(explicit_dir: Path | None = None) -> Path | None:
     except Exception:
         pass
 
+    steam_roots: list[Path] = []
+    try:
+        from steam_launch import find_steam_path
+        sp = find_steam_path()
+        if sp is not None:
+            steam_roots.append(sp)
+    except Exception:
+        pass
     if os.name == "nt":
-        steam_roots: list[Path] = []
-        try:
-            from steam_launch import find_steam_path
-            sp = find_steam_path()
-            if sp is not None:
-                steam_roots.append(sp)
-        except Exception:
-            pass
-        for fallback_root in (
+        fallback_roots = (
             Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam",
             Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Steam",
+        )
+    else:
+        fallback_roots = (
+            Path.home() / ".steam" / "steam",
+            Path.home() / ".steam" / "root",
+            Path.home() / ".local" / "share" / "Steam",
+            Path.home() / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+            Path.home() / "snap" / "steam" / "common" / ".local" / "share" / "Steam",
+        )
+    for fallback_root in fallback_roots:
+        if fallback_root not in steam_roots and fallback_root.is_dir():
+            steam_roots.append(fallback_root)
+    for sroot in steam_roots:
+        for vdf in (
+            sroot / "steamapps" / "libraryfolders.vdf",
+            sroot / "config" / "libraryfolders.vdf",
         ):
-            if fallback_root not in steam_roots:
-                steam_roots.append(fallback_root)
-        for sroot in steam_roots:
-            vdf = sroot / "steamapps" / "libraryfolders.vdf"
             if vdf.is_file():
                 try:
                     txt = vdf.read_text(encoding="utf-8", errors="replace")
                     for m in re.finditer(r'"path"\s+"([^"]+)"', txt):
-                        lib = Path(m.group(1).replace("\\\\", "\\"))
+                        raw_lib = m.group(1)
+                        lib = Path(raw_lib.replace("\\\\", "\\") if os.name == "nt" else raw_lib)
                         candidates.append(lib / "steamapps" / "common" / "KingdomComeDeliverance2")
                 except OSError:
                     pass
-            candidates.append(sroot / "steamapps" / "common" / "KingdomComeDeliverance2")
+        candidates.append(sroot / "steamapps" / "common" / "KingdomComeDeliverance2")
 
-    candidates.append(GAME_DEFAULT)
+    for cand in candidates:
+        loc_dir = cand / "Localization"
+        if loc_dir.is_dir() and any(loc_dir.glob("*_xml.pak")):
+            return cand
     for cand in candidates:
         if (cand / "Localization").is_dir():
             return cand
+    if (GAME_DEFAULT / "Localization").is_dir():
+        return GAME_DEFAULT
     return None
 
 

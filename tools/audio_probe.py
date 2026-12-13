@@ -38,7 +38,8 @@ def _resolve_game_loc() -> Path:
             return gd / 'Localization'
     except Exception:
         pass
-    return Path(r'D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2\Localization')
+    from journal_constants import GAME_DEFAULT
+    return GAME_DEFAULT / 'Localization'
 
 
 GAME_LOC = _resolve_game_loc()
@@ -214,6 +215,8 @@ def read_entry(record_file, sequence, language, event_uid=None, allow_legacy_fal
             rel_path = vp if vp.lower().endswith('.ogg') else f'{vp}.ogg'
         if rel_path:
             pak_path, real_name = _find_voice_in_loc_paks(language, rel_path)
+            if pak_path is None and record.get('text_key'):
+                pak_path, real_name = _find_voice_by_text_key(language, str(record['text_key']))
         else:
             pak_path, real_name = _find_voice_by_text_key(language, str(record.get('text_key') or ''))
             if pak_path is None:
@@ -235,6 +238,10 @@ def read_entry(record_file, sequence, language, event_uid=None, allow_legacy_fal
 def decode(encoded, seek_seconds):
     if not math.isfinite(seek_seconds) or seek_seconds < 0:
         raise ValueError('Seek must be a nonnegative finite number')
+    # Check the container before libsndfile sniffs the data. A .ogg filename
+    # alone does not prevent a WAV or other format from reaching its parser.
+    if encoded[:4] != b'OggS':
+        raise ValueError('Voice data is not an Ogg container')
     with sf.SoundFile(io.BytesIO(encoded)) as audio:
         if audio.format != 'OGG' or audio.subtype != 'VORBIS':
             raise ValueError(f'Unexpected audio format: {audio.format}/{audio.subtype}')

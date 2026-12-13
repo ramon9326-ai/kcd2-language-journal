@@ -21,24 +21,40 @@ from journal_constants import (
 )
 
 def find_steam_content_root(game_dir: Path = GAME_DEFAULT) -> Path:
-    """Locate Steam's steamapps/content/app_1771300 directory."""
+    """Locate Steam's steamapps/content/app_1771300 directory (Windows & Linux steamrt64/linux64)."""
+    candidates: list[Path] = []
     try:
         acf_path = Path(game_dir).resolve().parents[1] / "appmanifest_1771300.acf"
         if acf_path.is_file():
             txt = acf_path.read_text(encoding="utf-8", errors="replace")
             m = re.search(r'"LauncherPath"\s+"([^"]+)"', txt)
             if m:
-                steam_exe = Path(m.group(1).replace("\\\\", "\\"))
-                return steam_exe.parent / "steamapps" / "content" / "app_1771300"
+                raw_lp = m.group(1)
+                steam_exe = Path(raw_lp.replace("\\\\", "\\") if os.name == "nt" else raw_lp)
+                if (steam_exe.parent / "steamapps").is_dir():
+                    candidates.append(steam_exe.parent / "steamapps" / "content" / "app_1771300")
     except (OSError, IndexError):
         pass
     try:
         from steam_launch import find_steam_path
         sp = find_steam_path()
         if sp is not None:
-            return sp / "steamapps" / "content" / "app_1771300"
+            for sub in ("steamrt64", "linux64", "ubuntu12_32", ""):
+                base = (sp / sub) if sub else sp
+                candidates.append(base / "steamapps" / "content" / "app_1771300")
     except Exception:
         pass
+    try:
+        steamapps_dir = Path(game_dir).resolve().parents[1]
+        if steamapps_dir.name.lower() == "steamapps":
+            candidates.append(steamapps_dir / "content" / "app_1771300")
+    except (OSError, IndexError):
+        pass
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    if candidates:
+        return candidates[-1]
     return Path(r"C:\Program Files (x86)\Steam\steamapps\content\app_1771300")
 
 
@@ -312,6 +328,13 @@ def remove_voice_pack(
     return {"ok": ok, "reason": reason, **plan, "removed": removed, "failed": failed, "remaining": remaining}
 
 
+def _safe_file_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def _all_valid_zips(paks: list[Path]) -> bool:
     """Return True if every .pak in paks is unlocked and a non-empty valid ZIP container."""
     for pak_src in paks:
@@ -359,7 +382,7 @@ def detect_ready_steam_depots(
                 continue
         else:
             continue
-        total_bytes = sum(p.stat().st_size for p in paks + facial_paks)
+        total_bytes = sum(_safe_file_size(p) for p in paks + facial_paks)
         ready.append({
             "lang": lang_code,
             "depot_id": depot_id,
@@ -449,6 +472,97 @@ VOICE_DEPOT_EXPECTED_GIB: dict[str, float] = {
 }
 
 
+def _read_content_log_depot_progress(game_dir: Path, root: Path) -> list[dict]:
+    """Fallback: parse Steam logs/content_log.txt for active download_depot progress."""
+    from datetime import datetime
+
+    candidates: list[Path] = []
+    try:
+        from steam_launch import find_steam_path
+        sp = find_steam_path()
+        if sp is not None:
+            candidates.append(sp / "logs" / "content_log.txt")
+    except Exception:
+        pass
+    try:
+        # root is .../steamapps/content/app_1771300 -> parents[2] is Steam root
+        candidates.append(root.parents[2] / "logs" / "content_log.txt")
+    except IndexError:
+        pass
+    log_path = next((p for p in candidates if p.is_file()), None)
+    if log_path is None:
+        return []
+    try:
+        with log_path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 32768))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return []
+
+    def _parse_ts(line_str: str) -> float | None:
+        m_ts = re.match(r"^\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\]", line_str)
+        if not m_ts:
+            return None
+        try:
+            return datetime.strptime(m_ts.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+        except ValueError:
+            return None
+
+    depot_to_lang = {str(did): lc for lc, did in VOICE_DEPOT_IDS.items()}
+    active_depot: str | None = None
+    cur_bytes = 0
+    total_bytes = 0
+    last_ts: float | None = None
+    last_rate_bps = 0.0
+    for line in tail.splitlines():
+        ts = _parse_ts(line)
+        if "AppID 1771300" in line and "download " in line:
+            m_dl = re.search(r"download\s+(\d+)/(\d+)", line)
+            if m_dl:
+                cur_bytes = int(m_dl.group(1))
+                total_bytes = int(m_dl.group(2))
+                last_ts = ts
+                last_rate_bps = 0.0
+        m_dep = re.search(r"Downloading\s+\d+\s+chunks\s+for\s+depot\s+(\d+)", line)
+        if m_dep and m_dep.group(1) in depot_to_lang:
+            active_depot = m_dep.group(1)
+            if last_ts is None:
+                last_ts = ts
+        m_rate = re.search(r"Current download rate:\s+([\d.]+)\s+Mbps", line)
+        if m_rate and active_depot and ts is not None:
+            bps = float(m_rate.group(1)) * 1_000_000.0 / 8.0
+            if last_ts is not None and ts > last_ts:
+                use_bps = last_rate_bps if last_rate_bps > 0 else bps
+                cur_bytes += int((ts - last_ts) * use_bps)
+            last_ts = ts
+            last_rate_bps = bps
+        if active_depot and f"Depot {active_depot} download complete" in line:
+            active_depot = None
+    if not active_depot or total_bytes <= 0 or cur_bytes <= 0:
+        return []
+    if last_ts is not None and last_rate_bps > 0:
+        now_ts = time.time()
+        if now_ts > last_ts:
+            cur_bytes += int((now_ts - last_ts) * last_rate_bps)
+    cur_bytes = min(cur_bytes, int(total_bytes * 0.995))
+    lang_code = depot_to_lang[active_depot]
+    loc_dst = Path(game_dir) / "Localization"
+    voice_name = VOICE_LANG_FOLDERS[lang_code]
+    if (loc_dst / f"IPL_{voice_name}.pak").is_file():
+        return []
+    pct = min(99.5, round((cur_bytes / total_bytes) * 100.0, 1))
+    return [{
+        "lang": lang_code,
+        "depot_id": int(active_depot),
+        "bytes": cur_bytes,
+        "gib": round(cur_bytes / (1024 ** 3), 2),
+        "expected_gib": round(total_bytes / (1024 ** 3), 2),
+        "pct": pct,
+    }]
+
+
 def get_depot_download_progress(
     game_dir: Path = GAME_DEFAULT,
     content_root: Path | None = None,
@@ -457,7 +571,7 @@ def get_depot_download_progress(
     """Return active Steam download_depot byte/percent progress for voice depots."""
     root = Path(content_root) if content_root is not None else find_steam_content_root(game_dir)
     if not root.is_dir():
-        return []
+        return _read_content_log_depot_progress(game_dir, root) if content_root is None else []
     out: list[dict] = []
     loc_dst = Path(game_dir) / "Localization"
     for lang_code, depot_id in VOICE_DEPOT_IDS.items():
@@ -470,7 +584,10 @@ def get_depot_download_progress(
         if not has_loc_paks and (loc_dst / f"IPL_{voice_name}.pak").is_file():
             # Voice localization is already moved; leftover files (e.g. Data/Facials) are not an active download.
             continue
-        cur_bytes = sum(p.stat().st_size for p in depot_dir.rglob("*") if p.is_file())
+        try:
+            cur_bytes = sum(_safe_file_size(p) for p in depot_dir.rglob("*") if p.is_file())
+        except OSError:
+            continue
         if cur_bytes <= 0:
             continue
         base_expected = (
@@ -492,6 +609,8 @@ def get_depot_download_progress(
                 "pct": pct,
             }
         )
+    if not out and content_root is None:
+        return _read_content_log_depot_progress(game_dir, root)
     return out
 
 

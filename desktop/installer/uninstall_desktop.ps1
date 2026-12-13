@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\KCD2LanguageJournal'),
     [string]$DesktopDir = ([Environment]::GetFolderPath('Desktop')),
@@ -11,6 +11,9 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'maintenance.ps1')
+if (-not $PSBoundParameters.ContainsKey('InstallDir') -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'install_manifest.json'))) {
+    $InstallDir = $PSScriptRoot
+}
 $InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 Assert-KcdUnlinkedPath $InstallDir
 

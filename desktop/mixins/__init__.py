@@ -5,6 +5,7 @@ try:
     from mixins.audio_actions import AudioActionsMixin
     from mixins.choices_tab import ChoicesTabMixin
     from mixins.conversations_tab import ConversationsTabMixin
+    from mixins.library_tab import LibraryTabMixin
     from mixins.search_and_feed import SearchAndFeedMixin
     from mixins.settings_and_steam import SettingsAndSteamMixin
     from mixins.ui_builders import UiBuildersMixin
@@ -13,6 +14,7 @@ except ImportError:
     from desktop.mixins.audio_actions import AudioActionsMixin
     from desktop.mixins.choices_tab import ChoicesTabMixin
     from desktop.mixins.conversations_tab import ConversationsTabMixin
+    from desktop.mixins.library_tab import LibraryTabMixin
     from desktop.mixins.search_and_feed import SearchAndFeedMixin
     from desktop.mixins.settings_and_steam import SettingsAndSteamMixin
     from desktop.mixins.ui_builders import UiBuildersMixin
@@ -22,6 +24,7 @@ __all__ = [
     "AudioActionsMixin",
     "ChoicesTabMixin",
     "ConversationsTabMixin",
+    "LibraryTabMixin",
     "SearchAndFeedMixin",
     "SettingsAndSteamMixin",
     "UiBuildersMixin",

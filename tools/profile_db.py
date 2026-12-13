@@ -38,11 +38,31 @@ class JournalDatabase(SchemaMixin, VocabularyMixin, KcdljArchiveMixin):
 
     @contextmanager
     def _connect(self):
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        conn.row_factory = sqlite3.Row
+        last_exc: sqlite3.OperationalError | None = None
+        conn: sqlite3.Connection | None = None
+        for attempt in range(5):
+            try:
+                conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=5000")
+                conn.execute("PRAGMA foreign_keys=ON")
+                break
+            except sqlite3.OperationalError as exc:
+                last_exc = exc
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn = None
+                msg = str(exc).lower()
+                if attempt < 4 and ("disk i/o error" in msg or "locked" in msg or "busy" in msg):
+                    time.sleep(0.05 * (attempt + 1))
+                    continue
+                raise
+        if conn is None:
+            raise last_exc or sqlite3.OperationalError("Failed to open SQLite connection")
         try:
-            conn.execute("PRAGMA busy_timeout=5000")
-            conn.execute("PRAGMA foreign_keys=ON")
             with conn:
                 yield conn
         finally:

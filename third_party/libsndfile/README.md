@@ -1,6 +1,6 @@
 # Custom libsndfile Build (LGPL-2.1 / BSD Codecs)
 
-This directory contains the pinned upstream source archives, build script, and verified Windows x64 DLL (`bin/libsndfile_x64.dll`) used by `python-soundfile` in KCD2 Language Journal.
+This directory contains the pinned upstream source archives and build script. In the application package the separately built Windows x64 DLL is installed as `_internal/_soundfile_data/libsndfile_x64.dll`; the corresponding-source archive does not contain that binary.
 
 ## Pinned Versions & Source Checksums
 
@@ -15,6 +15,7 @@ This directory contains the pinned upstream source archives, build script, and v
 ## Build Configuration
 
 - **Toolchain**: MSVC 2019 BuildTools (`vcvars64.bat`, x64), CMake 4.4.5, Ninja 1.13.2
+- **Build path**: ASCII without spaces; use `-BuildRoot` if the default temporary path does not satisfy this. Compiler `/experimental:deterministic` and `/pathmap` map the build path to `KCDLJ_BUILD` to avoid embedding private paths.
 - **Static dependencies**: `ogg-1.3.5`, `vorbis-1.3.7`, `opus-1.5.2`, `flac-1.4.3` built with `-DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release`
 - **Shared library**: `libsndfile-1.2.2` built with:
   - `-DBUILD_SHARED_LIBS=ON`
@@ -26,7 +27,8 @@ This directory contains the pinned upstream source archives, build script, and v
 ## Rebuilding from Clean Environment
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\third_party\libsndfile\build_libsndfile.ps1
+# From the extracted source package's libsndfile directory:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build_libsndfile.ps1 -UpdateBin
 ```
 
-Pass `-UpdateBin` to overwrite `third_party/libsndfile/bin/libsndfile_x64.dll` with the newly built binary.
+`-UpdateBin` writes the newly built DLL to this directory's `bin/libsndfile_x64.dll`. Alternatively use `-KeepBuildRoot` to retain the temporary build tree; without either option, the default temporary build output is removed after its checksum is reported.

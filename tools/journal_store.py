@@ -562,6 +562,11 @@ class JournalStore:
         raw = str(raw_speaker or "").strip()
         if not raw:
             return {}
+        _raw_archetypes = {
+            "zebrak": {"ru": "Нищий", "en": "Beggar", "cs": "Žebrák", "pl": "Żebrak"},
+        }
+        if raw.lower() in _raw_archetypes:
+            return dict(_raw_archetypes[raw.lower()])
         is_key_candidate = raw.startswith("@") or (" " not in raw and ("_" in raw or raw.endswith("uiName")))
         if not is_key_candidate:
             return {"ru": raw, "en": raw, "cs": raw, "pl": raw}

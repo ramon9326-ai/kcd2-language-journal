@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$PythonExe = 'python',
-    [string]$BundleName = 'KCD2_Language_Journal_0.9.3',
+    [string]$BundleName = '',
     [string]$RealGameDir = '',
     [switch]$SkipPytest,
     [switch]$SkipVerify
@@ -9,6 +9,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+. (Join-Path $root 'desktop\installer\maintenance.ps1')
+if (-not $BundleName) { $BundleName = "KCD2_Language_Journal_$KcdReleaseVersion" }
 $releaseDir = Join-Path $root 'desktop\release'
 $previousDir = Join-Path $releaseDir 'previous'
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
@@ -117,6 +119,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "build_corresponding_sources.ps1 failed with exit code $LASTEXITCODE" }
 
     $report.sources_zip_sha256 = (Get-FileHash -LiteralPath $stagedSourcesZip -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    # Check the actual staged archives, including bundled ZIP and source tarballs,
+    # for the builder's user profile and the private paths used in this run.
+    $privatePaths = @('--private-path', $root)
+    if ($resolvedRealGame) { $privatePaths += @('--private-path', $resolvedRealGame) }
+    elseif ($RealGameDir) { $privatePaths += @('--private-path', $RealGameDir) }
+    foreach ($archive in @($stagedZip, $stagedSourcesZip)) {
+        & $PythonExe -X utf8 (Join-Path $root 'scripts\check_release_privacy.py') $archive @privatePaths
+        if ($LASTEXITCODE -ne 0) { throw "Private local path found in staged archive: $archive" }
+    }
+    & $PythonExe -X utf8 (Join-Path $root 'scripts\check_corresponding_sources.py') $stagedZip $stagedSourcesZip
+    if ($LASTEXITCODE -ne 0) { throw 'The distributed source archive does not match the application archive.' }
 
     # Step 4: Verify staged ZIP
     if (-not $SkipVerify) {

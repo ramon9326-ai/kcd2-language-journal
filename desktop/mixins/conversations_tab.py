@@ -558,6 +558,16 @@ class ConversationsTabMixin:
                             self.conv_lines.verticalScrollBar().setValue(0 if newest_first else self.conv_lines.verticalScrollBar().maximum())
                         else:
                             self.conv_lines.verticalScrollBar().setValue(prev_scroll)
+        if (
+            getattr(self, "_autoplay_waiting_for_next", False)
+            and hasattr(self, "chk_conv_autoplay")
+            and self.chk_conv_autoplay.isChecked()
+            and not getattr(self, "loop_all", False)
+            and not getattr(self, "ab_loop", False)
+            and hasattr(self, "tabs")
+            and self.tabs.currentWidget() is getattr(self, "tab_convs", None)
+        ):
+            self._advance_conv_autoplay()
 
     def _on_conv_line_selected(self, row: int) -> None:
         if row < 0:

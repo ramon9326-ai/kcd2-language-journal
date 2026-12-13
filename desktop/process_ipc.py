@@ -21,20 +21,29 @@ TOOLS_DIR = ROOT / "tools"
 SINGLE_INSTANCE_SERVER_NAME = "KCD2_Language_Journal_Desktop_SingleInstance_v1"
 
 def _install_crash_logging(argv: list[str]) -> None:
-    data_dir = os.environ.get("KCDLJ_DATA_DIR") or str(
-        Path(os.environ["LOCALAPPDATA"]) / "KCD2LanguageJournal"
-        if os.name == "nt" and os.environ.get("LOCALAPPDATA")
-        else Path.home() / ".kcd2_language_journal"
-    )
+    if os.environ.get("KCDLJ_DATA_DIR"):
+        data_dir = os.environ["KCDLJ_DATA_DIR"]
+    elif os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        data_dir = str(Path(os.environ["LOCALAPPDATA"]) / "KCD2LanguageJournal")
+    elif os.name == "nt":
+        data_dir = str(Path.home() / ".kcd2_language_journal")
+    else:
+        xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+        xdg_dir = (Path(xdg) if xdg else (Path.home() / ".local" / "share")) / "KCD2LanguageJournal"
+        legacy = Path.home() / ".kcd2_language_journal"
+        data_dir = str(legacy if (legacy.is_dir() and not xdg_dir.exists()) else xdg_dir)
     for i, arg in enumerate(argv):
         if arg == "--data-dir" and i + 1 < len(argv):
             data_dir = argv[i + 1]
         elif arg.startswith("--data-dir="):
             data_dir = arg.partition("=")[2]
     log_path = Path(data_dir) / "crash.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    fault_log = log_path.open("a", encoding="utf-8")
-    faulthandler.enable(file=fault_log)
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        fault_log = log_path.open("a", encoding="utf-8")
+        faulthandler.enable(file=fault_log)
+    except OSError:
+        return
 
     def log_exception(exc_type, value, tb) -> None:
         with log_path.open("a", encoding="utf-8") as log:

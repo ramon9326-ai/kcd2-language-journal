@@ -1,3 +1,13 @@
+# Single release version used by the installer and release builders.
+$KcdReleaseVersion = '0.9.4-beta'
+
+function Get-KcdPinnedSndfileHash {
+    param([Parameter(Mandatory=$true)][string]$ChecksumFile)
+    $lines = @(Get-Content -LiteralPath $ChecksumFile -Encoding UTF8 | Where-Object { $_ -match '^\s*[0-9a-fA-F]{64}\s+bin/libsndfile_x64\.dll\s*$' })
+    if ($lines.Count -ne 1) { throw 'Expected one pinned libsndfile DLL checksum.' }
+    return (($lines[0].Trim() -split '\s+')[0]).ToLowerInvariant()
+}
+
 function Invoke-KcdHelper {
     param(
         [Alias('Exe')]
@@ -45,7 +55,7 @@ function Stop-KcdJournalForMaintenance {
     $running = @(Get-CimInstance Win32_Process -Filter "Name='KCD2LanguageJournalDesktop.exe'" |
         Where-Object { $_.ExecutablePath -eq $ExePath })
     if (-not $running.Count) { return }
-    if ($Version -notin @('0.9.1-beta', '0.9.2-beta')) {
+    if ($Version -notmatch '^0\.9\.[1-9][0-9]*(?:-beta)?$') {
         throw 'Close the previous version of Language Journal and stop its Supervisor before continuing.'
     }
 

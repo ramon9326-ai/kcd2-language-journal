@@ -45,13 +45,61 @@ def _win32_query_process_path(pid: int) -> str:
         kernel32.CloseHandle(h_proc)
 
 
+def _linux_find_game_pid(
+    process_names: tuple[str, ...] = ("KingdomCome.exe",),
+    game_dir: Path | None = None,
+) -> tuple[int, str] | None:
+    """Find running KCD2 Wine/Proton PID and command path on Linux via /proc."""
+    if os.name == "nt":
+        return None
+    wanted = {n.casefold() for n in process_names}
+    expected_dir = str(game_dir.resolve()).casefold() if game_dir is not None else ""
+    fallback: tuple[int, str] | None = None
+    try:
+        for proc_dir in Path("/proc").iterdir():
+            if not proc_dir.name.isdigit():
+                continue
+            try:
+                raw_cmd = (proc_dir / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if not raw_cmd:
+                continue
+            parts = [p.decode("utf-8", errors="ignore") for p in raw_cmd.split(b"\x00") if p]
+            joined = " ".join(parts)
+            joined_low = joined.casefold()
+            if not any(w in joined_low for w in wanted):
+                continue
+            pid = int(proc_dir.name)
+            if expected_dir and expected_dir in joined_low:
+                return pid, parts[0]
+            if fallback is None:
+                fallback = (pid, parts[0])
+    except OSError:
+        return None
+    return fallback
+
+
 def find_game_window(
     process_names: tuple[str, ...] = ("KingdomCome.exe",),
     game_dir: Path | None = None,
 ) -> GameWindowInfo | None:
     """Locate the live KCD2 window strictly by PID + executable path (not title alone)."""
     if not _win32_is_windows():
-        return None
+        found = _linux_find_game_pid(process_names=process_names, game_dir=game_dir)
+        if found is None:
+            return None
+        pid, proc_path = found
+        app = QGuiApplication.instance()
+        scr = app.primaryScreen() if app is not None else None
+        g = scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
+        return GameWindowInfo(
+            hwnd=0,
+            pid=pid,
+            process_path=proc_path,
+            title="Kingdom Come: Deliverance II",
+            rect=(g.x(), g.y(), g.x() + g.width(), g.y() + g.height()),
+        )
     from ctypes import wintypes
 
     user32 = ctypes.windll.user32
@@ -239,6 +287,98 @@ class _Win32HotKeyFilter(QAbstractNativeEventFilter):
         return False, 0
 
 
+class _X11HotKeyWatcher(QObject):
+    """Lightweight X11 root-window XGrabKey watcher via libX11.so.6 (no external deps)."""
+
+    def __init__(self, hotkey_mode: str, callback: Callable[[], None], parent: QObject | None = None):
+        super().__init__(parent)
+        self._callback = callback
+        self._lib = None
+        self._dpy = None
+        self._root = 0
+        self._keycode = 0
+        self._mods = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._poll)
+        self._setup(hotkey_mode)
+
+    def _setup(self, hotkey_mode: str) -> None:
+        if os.name == "nt" or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
+            return
+        if not os.environ.get("DISPLAY"):
+            return
+        try:
+            lib = ctypes.CDLL("libX11.so.6")
+        except OSError:
+            return
+        lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        lib.XOpenDisplay.restype = ctypes.c_void_p
+        lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        lib.XDefaultRootWindow.restype = ctypes.c_ulong
+        lib.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        lib.XKeysymToKeycode.restype = ctypes.c_uint
+        lib.XGrabKey.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ]
+        lib.XGrabKey.restype = ctypes.c_int
+        lib.XUngrabKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong]
+        lib.XPending.argtypes = [ctypes.c_void_p]
+        lib.XPending.restype = ctypes.c_int
+        lib.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+
+        dpy = lib.XOpenDisplay(None)
+        if not dpy:
+            return
+        root = lib.XDefaultRootWindow(dpy)
+        if hotkey_mode == "home":
+            keysym = 0xFF50  # XK_Home
+            base_mods = 0
+        else:
+            keysym = 0x006A  # XK_j
+            base_mods = 0x0004 | 0x0008  # ControlMask | Mod1Mask
+        keycode = int(lib.XKeysymToKeycode(dpy, keysym))
+        if not keycode:
+            lib.XCloseDisplay(dpy)
+            return
+        for extra in (0, 0x0002, 0x0010, 0x0012):  # none, LockMask, Mod2Mask, both
+            lib.XGrabKey(dpy, keycode, base_mods | extra, root, 1, 1, 1)
+        self._lib = lib
+        self._dpy = dpy
+        self._root = root
+        self._keycode = keycode
+        self._mods = base_mods
+        self._timer.start()
+
+    @property
+    def active(self) -> bool:
+        return self._dpy is not None
+
+    def _poll(self) -> None:
+        if not self._dpy or not self._lib:
+            return
+        ev_buf = (ctypes.c_byte * 192)()
+        while self._lib.XPending(self._dpy) > 0:
+            self._lib.XNextEvent(self._dpy, ctypes.byref(ev_buf))
+            ev_type = ctypes.c_int.from_buffer(ev_buf, 0).value
+            if ev_type == 2:  # KeyPress
+                self._callback()
+
+    def close(self) -> None:
+        self._timer.stop()
+        if self._dpy and self._lib:
+            try:
+                for extra in (0, 0x0002, 0x0010, 0x0012):
+                    self._lib.XUngrabKey(self._dpy, self._keycode, self._mods | extra, self._root)
+                self._lib.XCloseDisplay(self._dpy)
+            except Exception:
+                pass
+        self._dpy = None
+        self._lib = None
+
+
 class OverlayController(QObject):
     """Coordinates Desktop Mode <-> Game Overlay Mode for a single MainWindow instance."""
 
@@ -283,6 +423,7 @@ class OverlayController(QObject):
         self._last_game_info: GameWindowInfo | None = None
 
         self._hotkey_filter: _Win32HotKeyFilter | None = None
+        self._x11_hotkey: _X11HotKeyWatcher | None = None
         self._registered_hotkey_id: int | None = None
         self._last_toggle_ms: int = 0
         self._hotkey_armed: bool = False
@@ -329,17 +470,27 @@ class OverlayController(QObject):
             flags = self._saved_desktop_flags
         else:
             flags = Qt.WindowType.Window
+        flags = (
+            flags
+            & ~Qt.WindowType.FramelessWindowHint
+            & ~Qt.WindowType.WindowStaysOnTopHint
+        ) | Qt.WindowType.Window
         if self.win.windowFlags() != flags:
             self.win.setWindowFlags(flags)
+        app = QApplication.instance()
+        scr = app.primaryScreen() if app is not None else None
+        avail = scr.availableGeometry() if scr is not None else QRect(60, 60, 1380, 860)
         if self._saved_desktop_geometry is not None:
-            self.win.setGeometry(self._saved_desktop_geometry)
+            g = QRect(self._saved_desktop_geometry)
+            x = max(avail.x() + 12, min(g.x(), avail.right() - 240))
+            y = max(avail.y() + 36, min(g.y(), avail.bottom() - 160))
+            w = min(g.width(), max(640, avail.width() - 24))
+            h = min(g.height(), max(420, avail.height() - 48))
+            self.win.setGeometry(x, y, w, h)
         else:
-            app = QApplication.instance()
-            scr = app.primaryScreen() if app is not None else None
-            avail = scr.availableGeometry() if scr is not None else QRect(60, 60, 1380, 860)
             w = min(1380, max(860, avail.width() - 80))
             h = min(860, max(560, avail.height() - 80))
-            self.win.setGeometry(avail.x() + (avail.width() - w) // 2, avail.y() + (avail.height() - h) // 2, w, h)
+            self.win.setGeometry(avail.x() + (avail.width() - w) // 2, avail.y() + max(36, (avail.height() - h) // 2), w, h)
         if self._saved_desktop_maximized:
             self.win.setWindowState(self.win.windowState() | Qt.WindowState.WindowMaximized)
         else:
@@ -374,7 +525,7 @@ class OverlayController(QObject):
             pass
 
     def install_global_hotkey(self, app: QGuiApplication | None = None, *, _from_guard: bool = False) -> bool:
-        """Register the configured Win32 global hotkey (Ctrl+Alt+J or Home with MOD_NOREPEAT)."""
+        """Register the configured global hotkey (Win32 on Windows, X11 XGrabKey on Linux X11)."""
         self._hotkey_armed = True
         if not _from_guard:
             self._start_hotkey_guard()
@@ -383,7 +534,14 @@ class OverlayController(QObject):
             return False
         self.uninstall_global_hotkey(app)
         if not _win32_is_windows():
-            return False
+            watcher = _X11HotKeyWatcher(self.hotkey_mode, self._on_hotkey_triggered, parent=self)
+            if not watcher.active:
+                return False
+            self._x11_hotkey = watcher
+            self._registered_hotkey_id = (
+                self.HOTKEY_ID_HOME if self.hotkey_mode == "home" else self.HOTKEY_ID_CTRL_ALT_J
+            )
+            return True
         user32 = ctypes.windll.user32
         MOD_ALT = 0x0001
         MOD_CONTROL = 0x0002
@@ -439,6 +597,12 @@ class OverlayController(QObject):
                     target_app.removeNativeEventFilter(self._hotkey_filter)
                 except Exception:
                     pass
+        if self._x11_hotkey is not None:
+            try:
+                self._x11_hotkey.close()
+            except Exception:
+                pass
+            self._x11_hotkey = None
         self._registered_hotkey_id = None
         self._hotkey_filter = None
 

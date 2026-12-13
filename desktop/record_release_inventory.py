@@ -11,7 +11,7 @@ from pathlib import Path
 import pefile
 from PyInstaller.archive.readers import CArchiveReader
 
-EXPECTED_CUSTOM_LIBSNDFILE_SHA256 = "c9d7690d959db1e626bbf2fd4db8d2a7a5259b414d14891c74ebee7dbfa9fe29"
+EXPECTED_CUSTOM_LIBSNDFILE_SHA256 = "debf66ff04203b1649c6a3c145d379b4a9dbab8720495050b76d786f84b8eac1"
 
 
 def record_inventory(exe: Path, license_dir: Path) -> None:

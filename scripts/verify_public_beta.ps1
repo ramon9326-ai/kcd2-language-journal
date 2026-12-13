@@ -7,7 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-if (-not $ZipPath) { $ZipPath = Join-Path $root 'desktop\release\KCD2_Language_Journal_0.9.2-beta-candidate.zip' }
+. (Join-Path $root 'desktop\installer\maintenance.ps1')
+if (-not $ZipPath) { $ZipPath = Join-Path $root "desktop\release\KCD2_Language_Journal_$KcdReleaseVersion.zip" }
 $ZipPath = (Get-Item -LiteralPath $ZipPath).FullName
 $PythonExe = (Get-Command $PythonExe -ErrorAction Stop).Source
 
@@ -115,6 +116,7 @@ public static class KcdTestWindows
 '@
 [IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $bundleExtract)
 $bundleDir = (Get-ChildItem -LiteralPath $bundleExtract -Directory | Select-Object -First 1).FullName
+. (Join-Path $bundleDir 'maintenance.ps1')
 $installPs1 = Join-Path $bundleDir 'install_desktop.ps1'
 $sums = @(Get-Content -LiteralPath (Join-Path $bundleDir 'SHA256SUMS.txt'))
 foreach ($entry in $sums) {
@@ -432,6 +434,7 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True) as db:
     $dbCheck2 = & $PythonExe $counts $dbPath
     if ($LASTEXITCODE -ne 0 -or $dbCheck2 -ne '1 0') { throw "Upgrade altered DB events: $dbCheck2" }
     $manifest = Get-Content -LiteralPath (Join-Path $installDir 'install_manifest.json') -Raw | ConvertFrom-Json
+    if ($manifest.version -ne $KcdReleaseVersion) { throw "Installed version does not match the bundle: $($manifest.version) / $KcdReleaseVersion" }
     if (@($manifest.game_files).Count -ne 2 -or -not (Get-ChildItem -LiteralPath (Join-Path $dataDir 'install_manifests') -File)) {
         throw 'Upgrade lost installed components or did not save the previous manifest'
     }
@@ -498,7 +501,7 @@ with sqlite3.connect(Path(sys.argv[1]).as_uri() + "?mode=ro", uri=True) as db:
     if (-not $passed -and (Test-Path -LiteralPath $exePath)) {
         try {
             . (Join-Path $bundleDir 'maintenance.ps1')
-            Stop-KcdJournalForMaintenance $exePath $dataDir '0.9.2-beta'
+            Stop-KcdJournalForMaintenance $exePath $dataDir $KcdReleaseVersion
         } catch {
             Write-Warning "Isolated verification processes remain: $_"
         }

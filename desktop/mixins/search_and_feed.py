@@ -113,6 +113,11 @@ class SearchAndFeedMixin:
                             out.append((f"{len(out) + 1}. {opt_it.text(0).strip()[:75]}", opt_it))
         return out
 
+    def _on_main_tab_changed(self, _idx: int) -> None:
+        self._update_search_matches_badge()
+        if hasattr(self, "tabs") and self.tabs.currentWidget() is getattr(self, "tab_feed", None):
+            QTimer.singleShot(0, self._recompute_feed_item_heights)
+
     def _update_search_matches_badge(self) -> None:
         if not hasattr(self, "btn_search_matches"):
             return
@@ -720,7 +725,12 @@ class SearchAndFeedMixin:
                         rw = self._make_feed_row_widget(html_txt, False)
                         if tooltip_title != short_title:
                             rw.setToolTip(tooltip_title)
-                        item.setSizeHint(rw.sizeHint())
+                        ghint = rw.sizeHint()
+                        gvw = self.ev_list.viewport().width()
+                        g_avail_w = max(240, gvw - 8) if gvw > 40 else max(360, self.width() - 320)
+                        if rw.layout() is not None and rw.layout().hasHeightForWidth():
+                            ghint = QSize(g_avail_w, max(ghint.height(), rw.layout().heightForWidth(g_avail_w)))
+                        item.setSizeHint(ghint)
                         self.ev_list.addItem(item)
                         self.ev_list.setItemWidget(item, rw)
                         if prev_key is not None and gkey == prev_key:
@@ -781,8 +791,8 @@ class SearchAndFeedMixin:
                         rw = self._make_feed_row_widget(html_txt, in_conv, ev=ev)
                         hint = rw.sizeHint()
                         vw = self.ev_list.viewport().width()
-                        if vw > 40 and rw.layout() is not None and rw.layout().hasHeightForWidth():
-                            avail_w = max(240, vw - 8)
+                        avail_w = max(240, vw - 8) if vw > 40 else max(360, self.width() - 320)
+                        if rw.layout() is not None and rw.layout().hasHeightForWidth():
                             hint = QSize(avail_w, max(hint.height(), rw.layout().heightForWidth(avail_w)))
                         item.setSizeHint(hint)
                         self.ev_list.addItem(item)
@@ -834,6 +844,24 @@ class SearchAndFeedMixin:
             for lw in self.lane_widgets:
                 lw["text"].clear()
                 lw["play"].setEnabled(False)
+
+    def _recompute_feed_item_heights(self) -> None:
+        if not hasattr(self, "ev_list"):
+            return
+        vw = self.ev_list.viewport().width()
+        if vw <= 40:
+            return
+        avail_w = max(240, vw - 8)
+        for i in range(self.ev_list.count()):
+            it = self.ev_list.item(i)
+            rw = self.ev_list.itemWidget(it) if it is not None else None
+            if it is None or rw is None:
+                continue
+            hint = rw.sizeHint()
+            if rw.layout() is not None and rw.layout().hasHeightForWidth():
+                hint = QSize(avail_w, max(hint.height(), rw.layout().heightForWidth(avail_w)))
+            it.setSizeHint(hint)
+        self.ev_list.doItemsLayout()
 
     def _on_event_selected(self, row: int) -> None:
         if row < 0:

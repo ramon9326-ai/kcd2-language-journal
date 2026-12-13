@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
-GAME_DEFAULT = Path(r"D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2")
+GAME_DEFAULT = (Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+                / "Steam" / "steamapps" / "common" / "KingdomComeDeliverance2")
 SFW_LOG_DEFAULT = GAME_DEFAULT / "Bin" / "Win64MasterMasterSteamPGO" / "KCD2_SoundFramework.log"
 SEED_ENRICHED = ROOT / "logs" / "capture_first_enriched.jsonl"
 
@@ -59,6 +60,8 @@ VOICE_DLC_APPIDS = {
 }
 
 VOICE_DEPOT_IDS = {
+    "cs": 1771305,
+    "en": 1771306,
     "fr": 1771307,
     "de": 1771308,
     "ja": 1771309,

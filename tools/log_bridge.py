@@ -19,6 +19,9 @@ _ENV_GAME = os.environ.get('KCD2_GAME_DIR', '').strip()
 
 
 def _resolve_default_kcd_log() -> Path:
+    if os.environ.get('KCDLJ_STRICT_TEST_ISOLATION') == '1':
+        from profile_db import locate_kcd2_game_dir
+        return locate_kcd2_game_dir() / 'kcd.log'
     if _ENV_GAME:
         return Path(_ENV_GAME) / 'kcd.log'
     try:
@@ -31,7 +34,8 @@ def _resolve_default_kcd_log() -> Path:
             return gd / 'kcd.log'
     except Exception:
         pass
-    return Path(r'D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2\kcd.log')
+    from journal_constants import GAME_DEFAULT
+    return GAME_DEFAULT / 'kcd.log'
 
 
 LOG = _resolve_default_kcd_log()

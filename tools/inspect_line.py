@@ -38,7 +38,8 @@ def find_audio(localization, key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('key', help='Exact localization/voice key, case-sensitive')
-    parser.add_argument('--game', type=Path, default=Path(r'D:\SteamLibrary\steamapps\common\KingdomComeDeliverance2'))
+    from journal_constants import GAME_DEFAULT
+    parser.add_argument('--game', type=Path, default=GAME_DEFAULT)
     parser.add_argument('--audio-dir', type=Path, action='append', default=[],
                         help='Additional directory with voice PAKs, e.g. a Steam depot Localization directory')
     args = parser.parse_args()

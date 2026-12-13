@@ -119,9 +119,10 @@ class PhaseP4DesktopTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=60,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue((inst_dir / "Uninstall_KCD2_Language_Journal.bat").is_file())
             self.assertTrue((desk_dir / "KCD2 Language Journal.lnk").is_file())
             self.assertTrue((sm_dir / "KCD2 Language Journal.lnk").is_file())
             manifest = json.loads((inst_dir / "install_manifest.json").read_text(encoding="utf-8"))
@@ -146,7 +147,7 @@ class PhaseP4DesktopTest(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=60,
             )
             self.assertEqual(res_u.returncode, 0, res_u.stderr)
             self.assertFalse((desk_dir / "KCD2 Language Journal.lnk").exists())

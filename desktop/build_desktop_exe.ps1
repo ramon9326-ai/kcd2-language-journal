@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $desktopDir = $PSScriptRoot
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $desktopDir '..'))
+. (Join-Path $desktopDir 'installer\maintenance.ps1')
 
 & $PythonExe -m PyInstaller --version | Out-Null
 if ($LASTEXITCODE -ne 0) {
@@ -53,6 +54,7 @@ $args = @(
     '--hidden-import', 'audio_worker',
     '--hidden-import', 'audio_probe',
     '--hidden-import', 'i18n',
+    '--hidden-import', 'installer_gui',
     '--hidden-import', 'overlay_controller',
     '--hidden-import', 'log_bridge',
     '--hidden-import', 'journal_store',
@@ -63,6 +65,7 @@ $args = @(
     '--hidden-import', 'steam_launch',
     '--hidden-import', 'install_diagnostics',
     '--hidden-import', 'export_diagnostics',
+    '--hidden-import', 'game_library',
     '--hidden-import', 'soundfile',
     '--hidden-import', 'numpy'
 )
@@ -114,7 +117,7 @@ else {
 
 if ($OneDir) {
     $customSndfile = Join-Path $projectRoot 'third_party\libsndfile\bin\libsndfile_x64.dll'
-    $expectedSndfileSha = 'c9d7690d959db1e626bbf2fd4db8d2a7a5259b414d14891c74ebee7dbfa9fe29'
+    $expectedSndfileSha = Get-KcdPinnedSndfileHash (Join-Path $projectRoot 'third_party\libsndfile\SHA256SUMS.txt')
     if (-not (Test-Path -LiteralPath $customSndfile)) {
         throw "Custom libsndfile not found: $customSndfile"
     }

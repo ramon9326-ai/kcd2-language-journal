@@ -55,7 +55,22 @@ def _get_process_identity(pid: int) -> dict | None:
             return None
     try:
         os.kill(pid, 0)
-        return {"pid": int(pid), "exe": "", "create_time_100ns": 0}
+        exe_path = ""
+        try:
+            exe_path = os.readlink(f"/proc/{pid}/exe")
+        except OSError:
+            pass
+        ctime = 0
+        try:
+            stat_txt = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            rparen = stat_txt.rfind(")")
+            if rparen != -1:
+                fields = stat_txt[rparen + 2 :].split()
+                if len(fields) > 19:
+                    ctime = int(fields[19])
+        except (OSError, ValueError):
+            pass
+        return {"pid": int(pid), "exe": exe_path, "create_time_100ns": ctime}
     except OSError:
         return None
 

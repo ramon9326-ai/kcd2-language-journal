@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -17,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidgetItem,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
@@ -28,7 +32,10 @@ from journal_store import (
     VOICE_DEPOT_IDS,
     clear_app_audio_cache,
     copy_text_to_windows_clipboard,
+    detect_ready_steam_depots,
     get_active_game_voice_lang,
+    get_depot_download_progress,
+    import_steam_content_depots,
     remove_voice_pack,
 )
 from profile_db import (
@@ -39,12 +46,51 @@ from profile_db import (
 )
 from steam_launch import (
     configure_steam_launch,
+    find_steam_path,
     get_wrapper_path,
     is_steam_launch_configured,
     is_steam_running,
     list_steam_profiles,
     unconfigure_steam_launch,
 )
+
+
+def _copy_to_clipboard(text: str) -> bool:
+    app = QApplication.instance()
+    if app is not None:
+        cb = app.clipboard()
+        if cb is not None:
+            cb.setText(text)
+            return True
+    return copy_text_to_windows_clipboard(text)
+
+
+def _open_url_or_path(target: str) -> None:
+    if os.name == "nt":
+        os.startfile(target)  # type: ignore[attr-defined]
+        return
+    if target.startswith("steam://"):
+        sp = find_steam_path()
+        if sp is not None and "com.valvesoftware.Steam" in str(sp) and shutil.which("flatpak"):
+            subprocess.Popen(
+                ["flatpak", "run", "com.valvesoftware.Steam", target],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return
+    url = QUrl.fromLocalFile(target) if Path(target).exists() else QUrl(target)
+    if not QDesktopServices.openUrl(url):
+        opener = shutil.which("xdg-open")
+        if opener:
+            subprocess.Popen(
+                [opener, target],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        else:
+            raise OSError(f"Cannot open {target}")
 
 try:
     from constants import ROOT, TEXT_LANGS
@@ -87,6 +133,17 @@ class SettingsAndSteamMixin:
         loc_dir = self.game_dir / "Localization"
         statuses = self._get_cached_voice_pack_status(force=True)
         active_voice = get_active_game_voice_lang(self.game_dir)
+        ready_depots = {r["lang"]: r for r in detect_ready_steam_depots(game_dir=self.game_dir)}
+        progress_depots = {p["lang"]: p for p in get_depot_download_progress(game_dir=self.game_dir)}
+        watching = getattr(self, "_watching_voice_depots", set())
+        importing_code = getattr(self, "_importing_voice_code", None)
+        for rc in list(watching):
+            if rc in ready_depots or (statuses.get(rc) or {}).get("installed"):
+                watching.discard(rc)
+        if watching or progress_depots:
+            self._start_depot_watch_timer()
+        else:
+            self._stop_depot_watch_timer()
 
         for code, label_full, xml_lang in TEXT_LANGS:
             display_name = label_full.split(" ", 1)[1] if " " in label_full else label_full
@@ -144,20 +201,110 @@ class SettingsAndSteamMixin:
                     btn_del.clicked.connect(lambda _=False, c=code: self._ui_remove_voice_code(c))
                     card_lay.addWidget(btn_inst)
                     card_lay.addWidget(btn_del)
-            else:
-                lbl_sub = QLabel(self._tr("vp_voice_missing"))
-                lbl_sub.setStyleSheet("color: #b5a78c; font-size: 13px; border: none; background: transparent;")
+            elif code in ready_depots:
+                rd = ready_depots[code]
+                lbl_sub = QLabel(
+                    f"Скачано в Steam ({rd['pak_count']} PAK, {rd['total_gib']} GiB) — готово к установке! Нажмите кнопку справа."
+                )
+                lbl_sub.setStyleSheet("color: #9ef0c8; font-size: 13px; border: none; background: transparent;")
                 left_col.addWidget(lbl_sub)
+                card_lay.addLayout(left_col, 1)
+
+                is_busy = importing_code == code
+                btn_imp = QPushButton("⏳ Установка озвучки..." if is_busy else "✓ Установить озвучку")
+                btn_imp.setEnabled(not is_busy and importing_code is None)
+                btn_imp.setMinimumWidth(190)
+                btn_imp.setStyleSheet(
+                    "QPushButton { background-color: #214a29; color: #dfffe6; border: 2px solid #59c973; font-weight: bold; }"
+                    "QPushButton:hover { background-color: #2b6136; }"
+                    "QPushButton:disabled { background-color: #1c2c1f; color: #8cb594; border-color: #3a5c40; }"
+                )
+                btn_imp.clicked.connect(lambda _=False, c=code: self._ui_import_ready_depot(c))
+                card_lay.addWidget(btn_imp)
+            else:
+                prog = progress_depots.get(code)
+                is_watched = code in watching
+                if prog is not None:
+                    lbl_sub = QLabel(
+                        f"Загрузка в Steam: {prog['gib']:.2f} / ~{prog['expected_gib']:.1f} GiB ({prog['pct']:.1f}%)"
+                    )
+                    lbl_sub.setStyleSheet("color: #f5d47a; font-size: 13px; border: none; background: transparent;")
+                    left_col.addWidget(lbl_sub)
+                    pbar = QProgressBar()
+                    pbar.setRange(0, 100)
+                    pbar.setValue(int(prog["pct"]))
+                    pbar.setFixedHeight(10)
+                    pbar.setTextVisible(False)
+                    pbar.setStyleSheet(
+                        "QProgressBar { background-color: #110e0a; border: 1px solid #4a3d28; border-radius: 4px; }"
+                        "QProgressBar::chunk { background-color: #c89b3c; border-radius: 3px; }"
+                    )
+                    left_col.addWidget(pbar)
+                elif is_watched:
+                    lbl_sub = QLabel("Ожидание загрузки в Steam... Вставьте команду в консоль Steam")
+                    lbl_sub.setStyleSheet("color: #e6c67c; font-size: 13px; border: none; background: transparent;")
+                    left_col.addWidget(lbl_sub)
+                    pbar = QProgressBar()
+                    pbar.setRange(0, 0)
+                    pbar.setFixedHeight(8)
+                    pbar.setTextVisible(False)
+                    pbar.setStyleSheet(
+                        "QProgressBar { background-color: #110e0a; border: 1px solid #4a3d28; border-radius: 4px; }"
+                        "QProgressBar::chunk { background-color: #b58932; border-radius: 3px; }"
+                    )
+                    left_col.addWidget(pbar)
+                else:
+                    lbl_sub = QLabel(self._tr("vp_voice_missing"))
+                    lbl_sub.setStyleSheet("color: #b5a78c; font-size: 13px; border: none; background: transparent;")
+                    left_col.addWidget(lbl_sub)
                 card_lay.addLayout(left_col, 1)
 
                 btn_dl = QPushButton(self._tr("vp_btn_download"))
                 btn_dl.setMinimumWidth(190)
+                if code == active_voice:
+                    btn_dl.setStyleSheet(
+                        "QPushButton { background-color: #6b4c14; color: #fff4cc; border: 2px solid #f5c84c; font-weight: bold; }"
+                        "QPushButton:hover { background-color: #8a641c; }"
+                    )
+                    self._missing_active_dl_btn = btn_dl
+                    self._start_missing_voice_pulse()
                 btn_dl.clicked.connect(lambda _=False, c=code: self._ui_install_voice_code(c))
                 card_lay.addWidget(btn_dl)
 
             self.voice_cards_lay.addWidget(card)
 
         self.voice_cards_lay.addStretch(1)
+
+    def _start_missing_voice_pulse(self) -> None:
+        if getattr(self, "_missing_voice_timer", None) is None:
+            from PySide6.QtCore import QTimer as _QTimer
+            self._missing_voice_timer = _QTimer(self)
+            self._missing_voice_timer.setInterval(550)
+            self._missing_voice_pulse_on = False
+            self._missing_voice_timer.timeout.connect(self._tick_missing_voice_pulse)
+        if not self._missing_voice_timer.isActive():
+            self._missing_voice_timer.start()
+
+    def _tick_missing_voice_pulse(self) -> None:
+        btn = getattr(self, "_missing_active_dl_btn", None)
+        if btn is None:
+            if getattr(self, "_missing_voice_timer", None) is not None:
+                self._missing_voice_timer.stop()
+            return
+        try:
+            self._missing_voice_pulse_on = not getattr(self, "_missing_voice_pulse_on", False)
+            if self._missing_voice_pulse_on:
+                btn.setStyleSheet(
+                    "QPushButton { background-color: #9b6c18; color: #ffffff; border: 2px solid #ffe680; font-weight: bold; }"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background-color: #4f3810; color: #ffe699; border: 2px solid #c99732; font-weight: bold; }"
+                )
+        except RuntimeError:
+            self._missing_active_dl_btn = None
+            if getattr(self, "_missing_voice_timer", None) is not None:
+                self._missing_voice_timer.stop()
 
     def _refresh_dependency_ui(self) -> None:
         if not hasattr(self, "lbl_dep_diag"):
@@ -199,12 +346,154 @@ class SettingsAndSteamMixin:
                 f"KCD2_JournalBridge.asi={_badge(jb['status'], ('up_to_date', 'installed'))}"
             )
             self.lbl_dep_diag.setText("<br>".join(lines))
+            need_download = bool(g["valid"]) and (di["status"] == "missing" or sf["status"] == "missing")
+            need_deploy = bool(g["valid"]) and (
+                fl["status"] not in ("up_to_date", "installed")
+                or jb["status"] not in ("up_to_date", "installed")
+            )
+            need_speaklog = bool(g["valid"]) and (si["status"] == "speaklog_disabled")
+
+            if hasattr(self, "btn_dep_download"):
+                self.btn_dep_download.setVisible(need_download)
+                self.btn_dep_download.setEnabled(need_download)
             if hasattr(self, "btn_dep_speaklog"):
-                self.btn_dep_speaklog.setEnabled(si["status"] == "speaklog_disabled")
+                self.btn_dep_speaklog.setEnabled(need_speaklog)
             if hasattr(self, "btn_dep_deploy"):
                 self.btn_dep_deploy.setEnabled(bool(g["valid"]))
+
+            self._sync_dep_blink(
+                need_download=need_download,
+                need_deploy=need_deploy,
+                need_speaklog=need_speaklog,
+            )
         except Exception as exc:
             self.lbl_dep_diag.setText(f"Ошибка диагностики зависимостей: {exc}")
+
+    def _sync_dep_blink(self, *, need_download: bool, need_deploy: bool, need_speaklog: bool) -> None:
+        targets: list[QPushButton] = []
+        if need_download and hasattr(self, "btn_dep_download"):
+            targets.append(self.btn_dep_download)
+        elif hasattr(self, "btn_dep_download"):
+            self.btn_dep_download.setStyleSheet("")
+        if need_deploy and hasattr(self, "btn_dep_deploy"):
+            targets.append(self.btn_dep_deploy)
+        elif hasattr(self, "btn_dep_deploy"):
+            self.btn_dep_deploy.setStyleSheet("")
+        if need_speaklog and hasattr(self, "btn_dep_speaklog"):
+            targets.append(self.btn_dep_speaklog)
+        elif hasattr(self, "btn_dep_speaklog"):
+            self.btn_dep_speaklog.setStyleSheet("")
+
+        self._dep_blink_targets = targets
+        if not targets:
+            if getattr(self, "_dep_blink_timer", None) is not None:
+                self._dep_blink_timer.stop()
+            return
+        if getattr(self, "_dep_blink_timer", None) is None:
+            self._dep_blink_on = True
+            self._dep_blink_timer = QTimer(self)
+            self._dep_blink_timer.setInterval(650)
+            self._dep_blink_timer.timeout.connect(self._on_dep_blink_tick)
+        self._apply_dep_blink_style()
+        if not self._dep_blink_timer.isActive():
+            self._dep_blink_timer.start()
+
+    def _apply_dep_blink_style(self) -> None:
+        style = (
+            "QPushButton { background-color: #8a2020; color: #ffffff; border: 2px solid #ff6b6b; font-weight: bold; }"
+            if getattr(self, "_dep_blink_on", True)
+            else "QPushButton { background-color: #4a1515; color: #ffd4d4; border: 2px solid #a83838; font-weight: bold; }"
+        )
+        for btn in getattr(self, "_dep_blink_targets", ()):
+            try:
+                btn.setStyleSheet(style)
+            except RuntimeError:
+                pass
+
+    def _on_dep_blink_tick(self) -> None:
+        if not getattr(self, "_dep_blink_targets", None):
+            if getattr(self, "_dep_blink_timer", None) is not None:
+                self._dep_blink_timer.stop()
+            return
+        self._dep_blink_on = not getattr(self, "_dep_blink_on", True)
+        self._apply_dep_blink_style()
+
+    def _ui_download_third_party_deps(self) -> None:
+        if not self.game_dir:
+            return
+        if hasattr(self, "overlay") and self.overlay.is_game_running():
+            QMessageBox.warning(self, "Игра запущена", "Закройте KCD2 перед установкой ASI-компонентов.")
+            return
+        import hashlib
+        import io
+        import urllib.request
+        import zipfile
+        try:
+            from installer_gui import _PINNED_DEPS, _InstallWorker
+        except ImportError:
+            from desktop.installer_gui import _PINNED_DEPS, _InstallWorker
+
+        installed: list[str] = []
+        try:
+            for dep_key, spec in _PINNED_DEPS.items():
+                dest = self.game_dir.joinpath(*spec["dest_rel"])
+                if dest.is_file():
+                    continue
+                source_tag = "pinned"
+                raw: bytes | None = None
+                try:
+                    req = urllib.request.Request(
+                        spec["url"],
+                        headers={"User-Agent": "KCD2-Language-Journal"},
+                    )
+                    with urllib.request.urlopen(req, timeout=45) as resp:
+                        raw = resp.read()
+                except Exception:
+                    source_tag, latest_url = _InstallWorker._fetch_latest_github_asset(
+                        spec["api_url"], spec["asset_pattern"]
+                    )
+                    req2 = urllib.request.Request(
+                        latest_url,
+                        headers={"User-Agent": "KCD2-Language-Journal"},
+                    )
+                    with urllib.request.urlopen(req2, timeout=45) as resp2:
+                        raw = resp2.read()
+                assert raw is not None
+                with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                    target = next(
+                        (n for n in zf.namelist() if Path(n).name.lower() == spec["zip_member"].lower()),
+                        None,
+                    )
+                    if not target:
+                        raise RuntimeError(f"В архиве {dep_key} не найден файл {spec['zip_member']}")
+                    member_bytes = zf.read(target)
+                digest = hashlib.sha256(member_bytes).hexdigest().lower()
+                if digest != spec["sha256"].lower():
+                    ans = QMessageBox.question(
+                        self,
+                        "Новая версия компонента на GitHub",
+                        f"Для {spec['label']} ({dep_key}) получен релиз ({source_tag}) с новым SHA-256:\n"
+                        f"{digest}\n\nУстановить этот файл?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.Yes,
+                    )
+                    if ans != QMessageBox.StandardButton.Yes:
+                        continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(member_bytes)
+                installed.append(dep_key)
+        except Exception as exc:
+            QMessageBox.warning(self, "Ошибка скачивания", str(exc))
+            self._refresh_dependency_ui()
+            return
+
+        self._refresh_dependency_ui()
+        if installed:
+            QMessageBox.information(
+                self,
+                "Готово",
+                f"Установлены ASI-зависимости: {', '.join(installed)}.",
+            )
 
     def _ui_deploy_game_components(self) -> None:
         if not self.game_dir:
@@ -822,6 +1111,44 @@ class SettingsAndSteamMixin:
                 return
         QMessageBox.information(self, "Кэш очищен", f"Удалено временных файлов: {res['removed_files']}")
 
+    def _ui_open_logs_dir(self) -> None:
+        data_dir = get_default_data_dir()
+        data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            _open_url_or_path(str(data_dir))
+        except OSError as exc:
+            QMessageBox.warning(self, "Ошибка", f"Не удалось открыть папку:\n{data_dir}\n\n{exc}")
+
+    def _ui_export_diagnostics(self) -> None:
+        from datetime import datetime
+        from export_diagnostics import export_diagnostics
+
+        data_dir = get_default_data_dir()
+        diag_dir = data_dir / "diagnostics"
+        diag_dir.mkdir(parents=True, exist_ok=True)
+        out_zip = diag_dir / f"kcdlj_diagnostics_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+        install_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
+        try:
+            export_diagnostics(data_dir, out_zip, install_dir=install_dir)
+        except Exception as exc:
+            QMessageBox.warning(self, "Ошибка экспорта диагностики", str(exc))
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Диагностика сохранена")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(
+            "Санитизированный архив диагностики создан (без БД и личных путей):\n"
+            f"{out_zip}"
+        )
+        btn_open = box.addButton("Открыть папку", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        box.exec()
+        if box.clickedButton() is btn_open:
+            try:
+                _open_url_or_path(str(diag_dir))
+            except OSError:
+                pass
+
     def _ui_remove_voice_code(self, code: str) -> None:
         if not self.game_dir:
             return
@@ -848,24 +1175,111 @@ class SettingsAndSteamMixin:
             if not res.get("ok"):
                 QMessageBox.warning(self, "Частичная или полная ошибка", str(res))
 
+    def _start_depot_watch_timer(self) -> None:
+        timer = getattr(self, "_depot_watch_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setInterval(2500)
+            timer.timeout.connect(self._on_depot_watch_tick)
+            self._depot_watch_timer = timer
+        if not timer.isActive():
+            timer.start()
+
+    def _stop_depot_watch_timer(self) -> None:
+        timer = getattr(self, "_depot_watch_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+
+    def _on_depot_watch_tick(self) -> None:
+        if not self.game_dir or getattr(self, "_importing_voice_code", None):
+            return
+        self._refresh_voices()
+
+    def _ui_import_ready_depot(self, code: str) -> None:
+        if not self.game_dir or getattr(self, "_importing_voice_code", None):
+            return
+        self._importing_voice_code = code
+        self._refresh_voices()
+
+        game_dir = self.game_dir
+
+        class _ImportWorker(QThread):
+            done = Signal(str, list, str)
+
+            def run(self_w) -> None:
+                try:
+                    moved = import_steam_content_depots(game_dir=game_dir, lang_code=code)
+                    self_w.done.emit(code, list(moved), "")
+                except Exception as exc:
+                    self_w.done.emit(code, [], str(exc))
+
+        worker = _ImportWorker(self)
+        self._depot_import_worker = worker
+        worker.done.connect(self._on_depot_import_done)
+        worker.start()
+
+    def _on_depot_import_done(self, code: str, moved: list, err: str) -> None:
+        self._importing_voice_code = None
+        self._depot_import_worker = None
+        if err:
+            self._refresh_voices()
+            QMessageBox.warning(self, "Ошибка установки озвучки", err)
+            return
+        self._get_cached_voice_pack_status(force=True)
+        self.refresh_all()
+        if moved:
+            QMessageBox.information(
+                self,
+                "Озвучка установлена",
+                f"Установлено файлов для [{code.upper()}]: {len(moved)}.\nТеперь озвучка доступна для прослушивания.",
+            )
+        else:
+            QMessageBox.information(
+                self,
+                "Файлы не найдены",
+                f"Готовые файлы depot для [{code.upper()}] не найдены.",
+            )
+
     def _ui_install_voice_code(self, code: str) -> None:
         depot = VOICE_DEPOT_IDS.get(code)
         if not depot:
             QMessageBox.information(self, "Недоступно", f"Для [{code.upper()}] нет отдельного Steam Depot озвучки.")
             return
+        if not hasattr(self, "_watching_voice_depots"):
+            self._watching_voice_depots = set()
+        self._watching_voice_depots.add(code)
+        self._start_depot_watch_timer()
+        self._refresh_voices()
         cmd = f"download_depot 1771300 {depot}"
-        copy_text_to_windows_clipboard(cmd)
+        _copy_to_clipboard(cmd)
         try:
-            os.startfile("steam://open/console")
+            _open_url_or_path("steam://open/console")
         except OSError:
             pass
-        QMessageBox.information(
-            self,
-            "Скачивание озвучки через Steam",
+        box = QMessageBox(self)
+        box.setWindowTitle("Скачивание озвучки через Steam")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(
             f"Команда скопирована в буфер обмена:\n{cmd}\n\n"
             "Вставьте её в консоль Steam (steam://open/console), дождитесь загрузки "
-            "и нажмите «↻ Проверить папку».",
+            "и нажмите «↻ Проверить папку»."
         )
+        btn_copy = box.addButton("Скопировать ещё раз", QMessageBox.ButtonRole.ActionRole)
+        btn_console = box.addButton("Открыть консоль Steam", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+        while True:
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is btn_copy:
+                _copy_to_clipboard(cmd)
+                continue
+            if clicked is btn_console:
+                try:
+                    _open_url_or_path("steam://open/console")
+                except OSError:
+                    pass
+                continue
+            break
 
     def _sync_overlay_buttons(self, *_args) -> None:
         if not hasattr(self, "btn_overlay_mode"):

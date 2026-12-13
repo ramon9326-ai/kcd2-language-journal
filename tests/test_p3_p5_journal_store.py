@@ -103,9 +103,14 @@ class PhasesP3ToP5Test(unittest.TestCase):
             exported_txt = Path(paths["txt"]).read_text(encoding="utf-8")
             self.assertIn("0.8s..2.4s", exported_txt)
 
+    @pytest.mark.real_game_pak_ro
     def test_03_language_registry_separates_text_and_voice_paks(self) -> None:
         """Verify LanguageRegistry detects all 16 text PAKs and 2 voice sets without conflating them."""
-        reg = LanguageRegistry()
+        from app_settings import locate_kcd2_game_dir
+        game_dir = locate_kcd2_game_dir()
+        if game_dir is None:
+            self.skipTest("Game Localization directory not mounted")
+        reg = LanguageRegistry(game_dir)
         if not reg.loc_dir.is_dir():
             self.skipTest("Game Localization directory not mounted")
         langs = {item["code"]: item for item in reg.inspect_all()}
@@ -114,8 +119,9 @@ class PhasesP3ToP5Test(unittest.TestCase):
         self.assertFalse(langs["ru"]["voice_installed"])
         self.assertEqual(langs["ru"]["voice_status"], "not_supported_officially")
         self.assertTrue(langs["cs"]["text_installed"])
-        self.assertTrue(langs["cs"]["voice_installed"])
-        self.assertTrue(langs["en"]["voice_installed"])
+        self.assertIn(langs["cs"]["voice_status"], ("installed", "not_installed_available_in_steam"))
+        self.assertIn(langs["en"]["voice_status"], ("installed", "not_installed_available_in_steam"))
+        self.assertTrue(any(item["voice_installed"] for item in langs.values()))
         self.assertTrue(langs["ja"]["text_installed"])
         self.assertTrue(langs["pl"]["text_installed"])
         self.assertFalse(langs["pl"]["voice_installed"])

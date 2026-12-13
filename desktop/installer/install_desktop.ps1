@@ -11,11 +11,51 @@ param(
     [switch]$SkipGameComponents,
     [switch]$InstallScaleformMod,
     [switch]$ConfigureSteam,
+    [switch]$PromptSteamIfRunning,
+    [switch]$OfflineOnly,
     [switch]$AllowSourceFallback,
     [switch]$NoPrompt
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+if ($PromptSteamIfRunning -and -not $NoPrompt) {
+    while ($true) {
+        $steamRunning = @(Get-Process -Name 'steam' -ErrorAction SilentlyContinue).Count -gt 0
+        if (-not $steamRunning) {
+            $ConfigureSteam = $true
+            break
+        }
+        Write-Host ''
+        Write-Host '[ВНИМАНИЕ / WARNING] Сейчас запущен Steam.'
+        Write-Host 'Пока Steam открыт, он перезаписывает свои настройки при выходе и не даёт безопасно прописать параметры запуска игры.'
+        Write-Host 'Steam is currently running and blocks safe LaunchOptions integration.'
+        Write-Host ''
+        Write-Host 'Выберите действие / Choose an action:'
+        Write-Host '  [1] Я закрыл Steam — проверить снова и продолжить со Steam-интеграцией'
+        Write-Host '      I closed Steam — re-check and continue with Steam integration'
+        Write-Host '  [2] Продолжить без интеграции Steam (можно включить позже кнопкой "Steam" в окне журнала)'
+        Write-Host '      Continue without Steam integration (can enable later via the "Steam" button)'
+        Write-Host '  [3] Отменить установку / Cancel installation'
+        Write-Host ''
+        $steamChoice = (Read-Host 'Ваш выбор / Your choice [1/2/3]').Trim()
+        if ($steamChoice -eq '1') {
+            continue
+        }
+        elseif ($steamChoice -eq '2') {
+            $ConfigureSteam = $false
+            break
+        }
+        elseif ($steamChoice -eq '3') {
+            Write-Host 'Установка отменена. Закройте Steam и запустите установщик снова.'
+            Write-Host 'Installation cancelled. Close Steam and run the installer again.'
+            exit 0
+        }
+        else {
+            Write-Host 'Введите 1, 2 или 3 / Enter 1, 2, or 3.'
+        }
+    }
+}
 . (Join-Path $PSScriptRoot 'maintenance.ps1')
 
 $isBundledRoot = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'KCD2LanguageJournalDesktop.exe')
@@ -24,14 +64,6 @@ $resolvedDataDir = if ($DataDir) { $DataDir } elseif ($env:KCDLJ_DATA_DIR) { $en
 
 $InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 Assert-KcdUnlinkedPath $InstallDir
-$journalPath = Join-Path $InstallDir '.kcdlj-update-transaction.json'
-if (Test-Path -LiteralPath $journalPath) {
-    $recoverExe = Join-Path $InstallDir 'KCD2LanguageJournalDesktop.exe'
-    $running = @(Get-CimInstance Win32_Process -Filter "Name='KCD2LanguageJournalDesktop.exe'" | Where-Object { $_.ExecutablePath -eq $recoverExe })
-    if ($running.Count) { throw 'Close Language Journal and its Supervisor before recovering the interrupted update.' }
-    Invoke-KcdRecoverUpdate $InstallDir
-    Write-Host 'Interrupted update recovered and verified.'
-}
 $manifestPath = Join-Path $InstallDir 'install_manifest.json'
 $previous = $null
 if (Test-Path -LiteralPath $manifestPath) {
@@ -53,25 +85,126 @@ if (-not $SkipGameComponents -and (Get-Process -Name KingdomCome -ErrorAction Si
 }
 
 if (-not $NoPrompt) {
-    Write-Host ""
-    Write-Host "Будет установлено / Components to install:"
-    Write-Host "  - Приложение / Application: $InstallDir\KCD2LanguageJournalDesktop.exe (+ _internal, licenses)"
-    Write-Host "  - Данные пользователя / User data: $resolvedDataDir"
-    if (-not $SkipGameComponents) {
-        $gHint = if ($GameDir) { $GameDir } elseif ($resolvedGameDir) { $resolvedGameDir } else { 'автопоиск Steam KCD2 / auto-detect' }
-        Write-Host "  - Игровые модули / Game ASI helpers: lj_sfw_flush.asi, KCD2_JournalBridge.asi ($gHint)"
+    $defaultInstallDir = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs\KCD2LanguageJournal')).TrimEnd('\')
+    $defaultManifestPath = Join-Path $defaultInstallDir 'install_manifest.json'
+    $defaultPrev = $null
+    if (Test-Path -LiteralPath $defaultManifestPath) {
+        try {
+            $candPrev = Get-Content -LiteralPath $defaultManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($candPrev.app -eq 'KCD2 Language Journal Desktop') { $defaultPrev = $candPrev }
+        }
+        catch { }
     }
-    if ($ConfigureSteam) {
-        Write-Host "  - Интеграция Steam / Steam LaunchOptions: включить (--steam-launch)"
+
+    while ($true) {
+        Write-Host ""
+        if ($defaultPrev) {
+            Write-Host "[INFO] В папке по умолчанию найдена установленная версия / Existing default install: $defaultInstallDir (v$($defaultPrev.version))"
+        }
+        Write-Host "Будет установлено / Components to install:"
+        Write-Host "  - Приложение / Application: $InstallDir\KCD2LanguageJournalDesktop.exe (+ _internal, licenses, Uninstall_KCD2_Language_Journal.bat)"
+        Write-Host "  - Данные пользователя / User data: $resolvedDataDir"
+        if (-not $SkipGameComponents) {
+            $gHint = if ($GameDir) { $GameDir } elseif ($resolvedGameDir) { $resolvedGameDir } else { 'автопоиск Steam KCD2 / auto-detect' }
+            Write-Host "  - Игровые модули / Game ASI helpers: lj_sfw_flush.asi, KCD2_JournalBridge.asi ($gHint)"
+        }
+        if ($ConfigureSteam) {
+            Write-Host "  - Интеграция Steam / Steam LaunchOptions: включить (--steam-launch)"
+        }
+        if ($CreateDesktopShortcut -or $CreateStartMenuShortcut) {
+            Write-Host "  - Ярлыки / Shortcuts: Desktop=$CreateDesktopShortcut, StartMenu=$CreateStartMenuShortcut"
+        }
+        Write-Host ""
+        Write-Host "Выберите действие / Choose an action:"
+        Write-Host "  [1] Установить по указанному пути / Install here: $InstallDir"
+        Write-Host "  [2] Выбрать другую папку установки / Choose a custom install folder (например / e.g. D:\KCD2LanguageJournal)"
+        Write-Host "  [3] Отменить установку / Cancel installation"
+        Write-Host ""
+        $ans = (Read-Host "Ваш выбор / Your choice [1/2/3]").Trim()
+        if ($ans -eq '1' -or $ans -match '^[yYдД]$') {
+            break
+        }
+        elseif ($ans -eq '2') {
+            $customRaw = (Read-Host "Введите полный путь к папке / Enter full folder path (e.g. D:\KCD2LanguageJournal)").Trim().Trim('"')
+            if (-not $customRaw) {
+                Write-Host "Путь не может быть пустым / Path cannot be empty."
+                continue
+            }
+            try {
+                $customDir = [IO.Path]::GetFullPath($customRaw).TrimEnd('\')
+                Assert-KcdUnlinkedPath $customDir
+                Assert-KcdDisjointDirectories $customDir $resolvedDataDir $GameDir
+            }
+            catch {
+                Write-Warning "Некорректный путь / Invalid path: $_"
+                continue
+            }
+            $InstallDir = $customDir
+            $manifestPath = Join-Path $InstallDir 'install_manifest.json'
+            $previous = $null
+            if (Test-Path -LiteralPath $manifestPath) {
+                Assert-KcdUnlinkedPath $manifestPath
+                $previous = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($previous.install_dir -ne $InstallDir -or $previous.app -ne 'KCD2 Language Journal Desktop') {
+                    throw "Invalid installation manifest: $manifestPath"
+                }
+                if (-not $DataDir -and $previous.data_dir) { $resolvedDataDir = [string]$previous.data_dir }
+                if (-not $SteamPath -and $previous.steam_path) { $SteamPath = [string]$previous.steam_path }
+            }
+            if ($defaultPrev -and ($InstallDir.ToLowerInvariant() -ne $defaultInstallDir.ToLowerInvariant())) {
+                Write-Host ""
+                Write-Host "[ВНИМАНИЕ / WARNING] По пути по умолчанию уже установлена версия $($defaultPrev.version): $defaultInstallDir"
+                Write-Host "  [1] Удалить старую установку из пути по умолчанию (данные пользователя и Steam сохранятся) и продолжить"
+                Write-Host "      Uninstall default copy first (keeps user data and Steam) and continue"
+                Write-Host "  [2] Оставить старую установку и продолжить в новую папку"
+                Write-Host "      Keep default copy and continue to new folder"
+                Write-Host "  [3] Отменить / Cancel"
+                $oldAns = (Read-Host "Ваш выбор / Your choice [1/2/3]").Trim()
+                if ($oldAns -eq '1') {
+                    $oldUninst = Join-Path $defaultInstallDir 'uninstall_desktop.ps1'
+                    if (Test-Path -LiteralPath $oldUninst) {
+                        & powershell -NoProfile -ExecutionPolicy Bypass -File $oldUninst -InstallDir $defaultInstallDir -DataDir $resolvedDataDir -KeepSteamIntegration
+                        if ($LASTEXITCODE -ne 0) { throw "Failed to remove previous default installation at $defaultInstallDir" }
+                        $defaultPrev = $null
+                    }
+                }
+                elseif ($oldAns -eq '3') {
+                    return
+                }
+            }
+            continue
+        }
+        elseif ($ans -eq '3' -or $ans -match '^[nNнН]$') {
+            return
+        }
+        else {
+            Write-Host "Введите 1, 2 или 3 / Enter 1, 2, or 3."
+        }
     }
-    if ($CreateDesktopShortcut -or $CreateStartMenuShortcut) {
-        Write-Host "  - Ярлыки / Shortcuts: Desktop=$CreateDesktopShortcut, StartMenu=$CreateStartMenuShortcut"
-    }
-    Write-Host ""
-    $ans = Read-Host "Установить KCD2 Language Journal Desktop в '$InstallDir'? / Install here? [Y/n]"
-    if ($ans -match '^[nNнН]') { return }
 }
 Write-Host "[1/4] Подготовка и проверка файлов..."
+
+$journalPath = Join-Path $InstallDir '.kcdlj-update-transaction.json'
+if (Test-Path -LiteralPath $journalPath) {
+    $recoverExe = Join-Path $InstallDir 'KCD2LanguageJournalDesktop.exe'
+    $running = @(Get-CimInstance Win32_Process -Filter "Name='KCD2LanguageJournalDesktop.exe'" | Where-Object { $_.ExecutablePath -eq $recoverExe })
+    if ($running.Count) { throw 'Close Language Journal and its Supervisor before recovering the interrupted update.' }
+    Invoke-KcdRecoverUpdate $InstallDir
+    Write-Host 'Interrupted update recovered and verified.'
+    $previous = $null
+    if (Test-Path -LiteralPath $manifestPath) {
+        Assert-KcdUnlinkedPath $manifestPath
+        $previous = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($previous.install_dir -ne $InstallDir -or $previous.app -ne 'KCD2 Language Journal Desktop') {
+            throw "Invalid installation manifest: $manifestPath"
+        }
+        if (-not $DataDir -and $previous.data_dir) { $resolvedDataDir = [string]$previous.data_dir }
+        if (-not $SteamPath -and $previous.steam_path) { $SteamPath = [string]$previous.steam_path }
+        $resolvedDataDir = [IO.Path]::GetFullPath($resolvedDataDir).TrimEnd('\')
+        Assert-KcdDisjointDirectories $InstallDir $resolvedDataDir $GameDir
+        Assert-KcdUnlinkedPath $resolvedDataDir
+    }
+}
 
 $normInstall = $InstallDir.ToLowerInvariant()
 $exeDst = Join-Path $InstallDir 'KCD2LanguageJournalDesktop.exe'
@@ -263,7 +396,7 @@ if ($useFrozenExe) {
             )
             $newManifest = @{
                 app          = 'KCD2 Language Journal Desktop'
-                version      = '0.9.2-beta'
+                version      = $KcdReleaseVersion
                 installed_at = Get-Date -Format 's'
                 install_dir  = $InstallDir
                 data_dir     = $resolvedDataDir
@@ -383,6 +516,15 @@ $uninstSrc = Join-Path $PSScriptRoot 'uninstall_desktop.ps1'
 $uninstDst = Join-Path $InstallDir 'uninstall_desktop.ps1'
 Assert-KcdUnlinkedPath $uninstDst
 Copy-Item -LiteralPath $uninstSrc -Destination $uninstDst -Force
+$uninstBatDst = Join-Path $InstallDir 'Uninstall_KCD2_Language_Journal.bat'
+Assert-KcdUnlinkedPath $uninstBatDst
+$uninstBatBody = @(
+    '@echo off'
+    'chcp 65001 >nul'
+    'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0uninstall_desktop.ps1"'
+    'pause'
+) -join "`r`n"
+[IO.File]::WriteAllText($uninstBatDst, ($uninstBatBody + "`r`n"), [Text.UTF8Encoding]::new($false))
 Assert-KcdUnlinkedPath (Join-Path $InstallDir 'maintenance.ps1')
 $maintenance = Join-Path $PSScriptRoot 'maintenance.ps1'
 Copy-Item -LiteralPath $maintenance -Destination (Join-Path $InstallDir 'maintenance.ps1') -Force
@@ -392,7 +534,7 @@ if ($previous -and $previous.game_files) { $gameFiles = @($previous.game_files) 
 $resolvedGameDir = if ($previous -and $previous.game_dir) { [string]$previous.game_dir } else { '' }
 function Save-CurrentInstallation {
     param([string[]]$Shortcuts = @())
-    $trackedPaths = @('KCD2LanguageJournalDesktop.exe', 'uninstall_desktop.ps1', 'maintenance.ps1',
+    $trackedPaths = @('KCD2LanguageJournalDesktop.exe', 'uninstall_desktop.ps1', 'Uninstall_KCD2_Language_Journal.bat', 'maintenance.ps1',
         'game_components/lj_sfw_flush.asi', 'game_components/KCD2_JournalBridge.asi')
     $trackedPaths += $runtimeFiles
     if (-not $useFrozenExe) {
@@ -417,7 +559,7 @@ function Save-CurrentInstallation {
     }
     Write-InstallManifest @{
         app          = 'KCD2 Language Journal Desktop'
-        version      = if ($useOneDir) { '0.9.2-beta' } else { '0.9.1-beta' }
+        version      = $KcdReleaseVersion
         installed_at = Get-Date -Format 's'
         install_dir  = $InstallDir
         data_dir     = $resolvedDataDir
@@ -474,9 +616,87 @@ if ($useFrozenExe) {
                     Write-Host "  lj_sfw_flush.asi: $($dep.sfw_flush_asi.status)"
                     Write-Host "  KCD2_JournalBridge.asi: $($dep.journal_bridge_asi.status)"
                     if ($dep.missing_third_party -and $dep.missing_third_party.Count -gt 0) {
-                        Write-Warning "Missing third-party dependencies (MIT, install manually from official GitHub releases):"
-                        Write-Host "  - Ultimate ASI Loader: $($dep.dinput8_dll.url)"
-                        Write-Host "  - KCD2 Sound Framework: $($dep.sound_framework_asi.url)"
+                        if (-not $NoPrompt -and -not $OfflineOnly) {
+                            $needDinput = ($dep.dinput8_dll.status -eq 'missing')
+                            $needSfw = ($dep.sound_framework_asi.status -eq 'missing')
+                            Write-Host ""
+                            Write-Host "[ВНИМАНИЕ / WARNING] В папке игры не найдены обязательные сторонние компоненты:"
+                            if ($needDinput) {
+                                Write-Host "  - Ultimate ASI Loader v10.0.4 (x64): https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.0.4/Ultimate-ASI-Loader_x64.zip"
+                            }
+                            if ($needSfw) {
+                                Write-Host "  - KCD2 Sound Framework v1.4.0: https://github.com/tkhquang/KCD2Tools/releases/download/SoundFramework-v1.4.0/KCD2_SoundFramework_v1.4.0.zip"
+                            }
+                            $dlAns = (Read-Host "Скачать и установить отсутствующие компоненты с GitHub (с проверкой SHA-256) и включить SpeakLog? / Download and install missing dependencies (SHA-256 verified)? [y/N]").Trim()
+                            if ($dlAns -match '^[yYдД]') {
+                                $pinnedDinputSha = 'aefcb1f8f74bf998c3f0ccf1576174da31bdb07ee37fb332aca184842bb97ffb'
+                                $pinnedSfwSha = 'f7ba7f2533165e556f6d03d2ff496cf041b4214c56ec41dc7595d41737aeff54'
+                                $binTarget = Join-Path $resolvedGameDir 'Bin\Win64MasterMasterSteamPGO'
+                                $dlTmp = Join-Path ([IO.Path]::GetTempPath()) ("kcdlj_deps_" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+                                New-Item -ItemType Directory -Path $dlTmp -Force | Out-Null
+                                try {
+                                    Add-Type -AssemblyName System.IO.Compression.FileSystem
+                                    if ($needDinput -and -not (Test-Path -LiteralPath (Join-Path $binTarget 'dinput8.dll'))) {
+                                        $uLoaderZip = Join-Path $dlTmp 'Ultimate-ASI-Loader_x64.zip'
+                                        Write-Host "Скачивание Ultimate ASI Loader v10.0.4..."
+                                        Invoke-WebRequest -Uri 'https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.0.4/Ultimate-ASI-Loader_x64.zip' -OutFile $uLoaderZip -UseBasicParsing
+                                        $uDir = Join-Path $dlTmp 'ual'
+                                        [IO.Compression.ZipFile]::ExtractToDirectory($uLoaderZip, $uDir)
+                                        $dSrc = Get-ChildItem -LiteralPath $uDir -Recurse -Filter 'dinput8.dll' -File | Select-Object -First 1
+                                        if (-not $dSrc) { throw 'dinput8.dll not found in downloaded archive.' }
+                                        $dSha = (Get-FileHash -LiteralPath $dSrc.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                                        if ($dSha -ne $pinnedDinputSha) { throw "dinput8.dll SHA-256 mismatch: $dSha" }
+                                        Copy-Item -LiteralPath $dSrc.FullName -Destination (Join-Path $binTarget 'dinput8.dll')
+                                        Write-Host "  Установлено / Installed: dinput8.dll (SHA-256 verified)"
+                                    }
+                                    if ($needSfw -and -not (Test-Path -LiteralPath (Join-Path $binTarget 'KCD2_SoundFramework.asi'))) {
+                                        $sfwZip = Join-Path $dlTmp 'KCD2_SoundFramework_v1.4.0.zip'
+                                        Write-Host "Скачивание KCD2 Sound Framework v1.4.0..."
+                                        Invoke-WebRequest -Uri 'https://github.com/tkhquang/KCD2Tools/releases/download/SoundFramework-v1.4.0/KCD2_SoundFramework_v1.4.0.zip' -OutFile $sfwZip -UseBasicParsing
+                                        $sDir = Join-Path $dlTmp 'sfw'
+                                        [IO.Compression.ZipFile]::ExtractToDirectory($sfwZip, $sDir)
+                                        $asiSrc = Get-ChildItem -LiteralPath $sDir -Recurse -Filter 'KCD2_SoundFramework.asi' -File | Select-Object -First 1
+                                        if (-not $asiSrc) { throw 'KCD2_SoundFramework.asi not found in downloaded archive.' }
+                                        $asiSha = (Get-FileHash -LiteralPath $asiSrc.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                                        if ($asiSha -ne $pinnedSfwSha) { throw "KCD2_SoundFramework.asi SHA-256 mismatch: $asiSha" }
+                                        Copy-Item -LiteralPath $asiSrc.FullName -Destination (Join-Path $binTarget 'KCD2_SoundFramework.asi')
+                                        Write-Host "  Установлено / Installed: KCD2_SoundFramework.asi (SHA-256 verified)"
+                                        $iniSrc = Get-ChildItem -LiteralPath $sDir -Recurse -Filter 'KCD2_SoundFramework.ini' -File | Select-Object -First 1
+                                        $iniDst = Join-Path $binTarget 'KCD2_SoundFramework.ini'
+                                        if ($iniSrc -and -not (Test-Path -LiteralPath $iniDst)) {
+                                            Copy-Item -LiteralPath $iniSrc.FullName -Destination $iniDst
+                                        }
+                                    }
+                                    $null = Invoke-KcdHelper -ExePath $exeDst -Arguments @('--install-helper', '--enable-speaklog', '--game-dir', $resolvedGameDir, '--data-dir', $resolvedDataDir)
+                                    $depAfterDl = Invoke-KcdHelper -ExePath $exeDst -Arguments @('--install-helper', '--check-deps', '--game-dir', $resolvedGameDir, '--source-root', $InstallDir, '--data-dir', $resolvedDataDir)
+                                    $dep = Read-KcdHelperResult $depAfterDl 'Verify downloaded dependencies'
+                                    Write-Host "  dinput8.dll (Ultimate ASI Loader): $($dep.dinput8_dll.status)"
+                                    Write-Host "  KCD2_SoundFramework.asi: $($dep.sound_framework_asi.status)"
+                                    Write-Host "  KCD2_SoundFramework.ini (SpeakLog): $($dep.sound_framework_ini.status)"
+                                }
+                                catch {
+                                    Write-Warning "Не удалось автоматически скачать зависимости / Failed to download dependencies: $_"
+                                }
+                                finally {
+                                    Remove-Item -LiteralPath $dlTmp -Recurse -Force -ErrorAction SilentlyContinue
+                                }
+                            }
+                            else {
+                                Write-Warning "Без этих компонентов захват живых реплик в игре работать не будет (доступен только просмотр уже сохранённой базы)."
+                            }
+                        }
+                        if ($dep.missing_third_party -and $dep.missing_third_party.Count -gt 0) {
+                            Write-Warning "Missing third-party dependencies (MIT, install manually from official GitHub releases):"
+                            Write-Host "  - Ultimate ASI Loader: $($dep.dinput8_dll.url)"
+                            Write-Host "  - KCD2 Sound Framework: $($dep.sound_framework_asi.url)"
+                        }
+                    }
+                    if (-not $NoPrompt -and $dep.sound_framework_ini -and $dep.sound_framework_ini.status -eq 'speaklog_disabled') {
+                        $slAns = (Read-Host "В KCD2_SoundFramework.ini выключен SpeakLog. Включить SpeakLog=* сейчас? / Enable SpeakLog=* now? [Y/n]").Trim()
+                        if ($slAns -notmatch '^[nNнН]') {
+                            $null = Invoke-KcdHelper -ExePath $exeDst -Arguments @('--install-helper', '--enable-speaklog', '--game-dir', $resolvedGameDir, '--data-dir', $resolvedDataDir)
+                            Write-Host "  KCD2_SoundFramework.ini (SpeakLog): enabled"
+                        }
                     }
                 }
                 else {
@@ -580,3 +800,23 @@ if ($CreateStartMenuShortcut -and $StartMenuDir) {
 
 Save-CurrentInstallation -Shortcuts $createdShortcuts
 Write-Host "Installed KCD2 Language Journal Desktop to: $InstallDir"
+
+if ($PromptSteamIfRunning -and -not $NoPrompt) {
+    $steamRunningNow = @(Get-Process -Name 'steam' -ErrorAction SilentlyContinue).Count -gt 0
+    if (-not $steamRunningNow) {
+        $launchSteamAns = (Read-Host "Запустить Steam сейчас? / Launch Steam now? [Y/n]").Trim()
+        if ($launchSteamAns -notmatch '^[nNнН]') {
+            $steamCands = @()
+            if ($SteamPath) { $steamCands += (Join-Path $SteamPath 'steam.exe') }
+            $steamCands += @(
+                (Join-Path ${env:ProgramFiles(x86)} 'Steam\steam.exe'),
+                (Join-Path $env:ProgramFiles 'Steam\steam.exe')
+            )
+            $steamExeCand = $steamCands | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+            if ($steamExeCand) {
+                Start-Process -FilePath $steamExeCand
+                Write-Host "Steam запущен / Steam launched: $steamExeCand"
+            }
+        }
+    }
+}

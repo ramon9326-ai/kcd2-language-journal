@@ -60,8 +60,9 @@ SPEAKER_PATTERNS: tuple[tuple[tuple[str, ...], str, tuple[str, str, str, str], s
     (("sousedsky",), "ambient", ("Сосед (NPC)", "Neighbour (NPC)", "Soused (NPC)", "Sąsiad (NPC)"), "ambient_npc"),
     (("uctivy",), "ambient", ("Горожанин (NPC)", "Townsman (NPC)", "Měšťan (NPC)", "Mieszczanin (NPC)"), "ambient_npc"),
     (("pozdrav",), "ambient", ("Прохожий (NPC)", "Passerby (NPC)", "Kolemjdoucí (NPC)", "Przechzień (NPC)"), "ambient_npc"),
-    (("kost",), "ambient", ("Игрок в кости (NPC)", "Dice Player (NPC)", "Hráč v kostky (NPC)", "Gracz w kości (NPC)"), "quick_interaction"),
+    (("kost_kostky",), "ambient", ("Игрок в кости (NPC)", "Dice Player (NPC)", "Hráč v kostky (NPC)", "Gracz w kości (NPC)"), "quick_interaction"),
     (("straz", "guard"), "npc", ("Стражник (NPC)", "Guard (NPC)", "Strážný (NPC)", "Strażnik (NPC)"), "conversation"),
+    (("zebrak",), "npc", ("Нищий (NPC)", "Beggar (NPC)", "Žebrák (NPC)", "Żebrak (NPC)"), "conversation"),
     (("vorech", "mutt"), "npc", ("Барбос (Собака)", "Mutt (Dog)", "Vořech (Pes)", "Orzech (Pies)"), "quick_interaction"),
     (("pra",), "ambient", ("Узник у столба (NPC)", "Pillory Prisoner (NPC)", "Vězeň u pranýře (NPC)", "Więzień przy pręgierzu (NPC)"), "ambient_npc"),
 )
@@ -119,8 +120,8 @@ def classify_speech_event(
     is_dog_command = "/dog/" in vpl and ("ovla_" in tkl or "vorech" in tkl)
     is_quick_ctx = (
         is_dog_command
-        or tkl.startswith(("ovla_", "kost_", "merc_", "rozl_obchodnic", "jimb_", "pozd_jimbo_"))
-        or any(tok in vpl for tok in ("minihry", "reakce_na_stav_hrace", "/haggle", "/repair", "/bath"))
+        or tkl.startswith(("ovla_", "kost_kostky_", "merc_", "rozl_obchodnic", "jimb_", "pozd_jimbo_"))
+        or any(tok in vpl for tok in ("minihry", "reakce_na_stav_hrace", "/haggle", "/bath"))
     )
     is_open_world = is_herald or is_pillory_bark or (not is_rozh_dialogue) and any(
         tok in vpl
