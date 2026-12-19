@@ -35,5 +35,3 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop\build_desktop_exe.ps
 - Публикация Workshop и установщик: [docs/WORKSHOP_AND_INSTALLER.md](docs/WORKSHOP_AND_INSTALLER.md)
 - План и этапы: [ROADMAP.md](ROADMAP.md)
 - Управление языковыми пакетами: [docs/research/voice_pack_manager.md](docs/research/voice_pack_manager.md)
-
-Free code signing provided by SignPath.io, certificate by SignPath Foundation.
